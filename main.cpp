@@ -29,6 +29,10 @@
 #include "PathfinderInfo.h"
 #include "ScriptParser.h"
 
+#include "EditorUI/EditorState.h"
+#include "EditorUI/EditorWidgets.h"
+#include "EditorUI/DBLListEditor.h"
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <GL/gl.h>
@@ -44,7 +48,7 @@
 #include <stb_image.h>
 #include <stb_image_write.h>
 
-GameObject* selobj = 0;
+EditorState g_editorState;
 Vector3 campos(0, 0, -50), camori(0,0,0);
 float camNearDist = 1.0f, camFarDist = 10000.0f;
 float camspeed = 1920.0f;
@@ -94,8 +98,6 @@ bool wndShowAudioObjects = false;
 bool wndShowZDefines = false;
 bool wndShowPathfinderInfo = false;
 
-std::function<void()> deferredCommand;
-
 extern HWND hWindow;
 
 void ferr(const char *str)
@@ -119,81 +121,6 @@ bool ObjInObj(GameObject *a, GameObject *b)
 			return true;
 	}
 	return false;
-}
-
-int IGStdStringInputCallback(ImGuiInputTextCallbackData* data) {
-	if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-		std::string* str = (std::string*)data->UserData;
-		str->resize(data->BufTextLen);
-		data->Buf = (char*)str->data();
-	}
-	return 0;
-}
-bool IGStdStringInput(const char* label, std::string& str) {
-	return ImGui::InputText(label, str.data(), str.capacity() + 1, ImGuiInputTextFlags_CallbackResize, IGStdStringInputCallback, &str);
-}
-
-void IGAudioRef(const char* name, AudioRef& ref)
-{
-	AudioObject* obj = g_scene.audioMgr.getObject(ref.id);
-	std::string preview = std::to_string(ref.id);
-	if (obj) {
-		preview += ": ";
-		preview += g_scene.audioMgr.audioNames[ref.id];
-	}
-	if (ImGui::BeginCombo(name, preview.c_str())) {
-		if (ImGui::Selectable("/", ref.id == 0))
-			ref.id = 0;
-		for (size_t i = 0; i < g_scene.audioMgr.audioObjects.size(); ++i) {
-			auto& objptr = g_scene.audioMgr.audioObjects[i];
-			if (objptr) {
-				auto& name = g_scene.audioMgr.audioNames[i];
-				ImGui::PushID(i);
-				if (ImGui::Selectable("##Sound", ref.id == (uint32_t)i)) {
-					ref.id = (uint32_t)i;
-				}
-				ImGui::SameLine();
-				ImGui::Text("%zu: %s", i, name.c_str());
-				ImGui::PopID();
-			}
-		}
-		ImGui::EndCombo();
-	}
-	if (ImGui::BeginDragDropSource()) {
-		ImGui::SetDragDropPayload("AudioRef", &ref.id, 4);
-		ImGui::TextUnformatted(preview.c_str());
-		ImGui::EndDragDropSource();
-	}
-	if (ImGui::BeginDragDropTarget()) {
-		if (const ImGuiPayload* pay = ImGui::AcceptDragDropPayload("AudioRef")) {
-			uint32_t pid = *(uint32_t*)pay->Data;
-			ref.id = pid;
-		}
-		ImGui::EndDragDropTarget();
-	}
-}
-
-void IGMessageValue(const char* name, uint32_t& ref)
-{
-	auto getName = [](int id) -> std::string {
-		auto it = g_scene.msgDefinitions.find(id);
-		if (it != g_scene.msgDefinitions.end()) {
-			return std::to_string(id) + ": " + it->second.first;
-		}
-		return "(empty)";
-		};
-
-	if (ImGui::BeginCombo(name, getName(ref).c_str())) {
-		if (ImGui::Selectable("(empty)", ref == 0))
-			ref = 0;
-		for (auto& [id, msg] : g_scene.msgDefinitions) {
-			if (ImGui::Selectable(getName(id).c_str(), ref == id))
-				ref = id;
-			if (ImGui::IsItemHovered())
-				ImGui::SetTooltip("%s", msg.second.c_str());
-		}
-		ImGui::EndCombo();
-	}
 }
 
 class c47editException : public std::runtime_error { using std::runtime_error::runtime_error; };
@@ -457,19 +384,19 @@ void CmdDeleteObjectSafely(GameObject* obj)
 		return;
 	}
 
-	if (selobj == obj)
-		selobj = nullptr;
+	if (g_editorState.selobj == obj)
+		g_editorState.selobj = nullptr;
 
 	g_scene.RemoveObject(obj);
 }
 
-void IGOTNode(GameObject *o)
+void IGOTNode(GameObject* o)
 {
 	bool op, colorpushed = 0;
 	if (o == g_scene.superroot)
 		ImGui::SetNextItemOpen(true, ImGuiCond_Once);
 	if (findsel)
-		if (ObjInObj(selobj, o))
+		if (ObjInObj(g_editorState.selobj, o))
 			ImGui::SetNextItemOpen(true, ImGuiCond_Always);
 	auto visibilityIt = objVisibilityMap.find(o);
 	if (visibilityIt != objVisibilityMap.end() && visibilityIt->second != ObjVisibility::Default) {
@@ -477,11 +404,11 @@ void IGOTNode(GameObject *o)
 		ImVec4 color = (visibilityIt->second == ObjVisibility::Show) ? ImVec4(0, 1, 0, 1) : ImVec4(1, 0, 0, 1);
 		ImGui::PushStyleColor(ImGuiCol_Text, color);
 	}
-	op = ImGui::TreeNodeEx(o, (o->subobj.empty() ? ImGuiTreeNodeFlags_Leaf : 0) | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ((o == selobj) ? ImGuiTreeNodeFlags_Selected : 0), "%s::%s", ClassInfo::GetObjTypeString(o->type), o->name.c_str());
+	op = ImGui::TreeNodeEx(o, (o->subobj.empty() ? ImGuiTreeNodeFlags_Leaf : 0) | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ((o == g_editorState.selobj) ? ImGuiTreeNodeFlags_Selected : 0), "%s::%s", ClassInfo::GetObjTypeString(o->type), o->name.c_str());
 	if (colorpushed)
 		ImGui::PopStyleColor();
 	if (findsel)
-		if (selobj == o)
+		if (g_editorState.selobj == o)
 			ImGui::SetScrollHereY();
 	if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(0)) {
 		ImGuiIO& io = ImGui::GetIO();
@@ -489,8 +416,8 @@ void IGOTNode(GameObject *o)
 			objVisibilityMap[o] = ObjVisibility(((int)objVisibilityMap[o] + 1) % 3);
 		else
 		{
-			selobj = o;
-			cursorpos = selobj->matrix.getTranslationVector();
+			g_editorState.selobj = o;
+			cursorpos = g_editorState.selobj->matrix.getTranslationVector();
 		}
 	}
 	if (o != g_scene.superroot && o != g_scene.rootobj && o != g_scene.cliprootobj && ImGui::IsItemActive()) {
@@ -503,7 +430,7 @@ void IGOTNode(GameObject *o)
 	if ((o->flags & 0x10 || o == g_scene.rootobj || o == g_scene.cliprootobj) && o != g_scene.superroot) { // is it a group
 		if (ImGui::GetIO().KeyCtrl && ImGui::BeginDragDropTarget()) {
 			if (const auto* payload = ImGui::AcceptDragDropPayload("GameObject")) {
-				deferredCommand = std::bind(&Scene::GiveObject, &g_scene, *(GameObject**)payload->Data, o);
+				g_editorState.deferredCommand = std::bind(&Scene::GiveObject, &g_scene, *(GameObject**)payload->Data, o);
 			}
 			ImGui::EndDragDropTarget();
 		}
@@ -524,7 +451,7 @@ void IGOTNode(GameObject *o)
 				return enabled && res;
 			};
 		if (menuItemWhen("Duplicate", !isRootObject(o))) {
-			deferredCommand = std::bind(CmdDuplicateObjectAndAdapt, o);
+			g_editorState.deferredCommand = std::bind(CmdDuplicateObjectAndAdapt, o);
 		}
 		if (menuItemWhen("Import subscene here", o != g_scene.superroot)) {
 			auto fpath = GuiUtils::OpenDialogBox("Scene (*.zip)\0*.zip\0\0\0\0\0", "zip");
@@ -564,12 +491,12 @@ void IGOTNode(GameObject *o)
 			}
 		}
 		if (menuItemWhen("Delete", !isRootObject(o))) {
-			deferredCommand = std::bind(CmdDeleteObjectSafely, o);
+			g_editorState.deferredCommand = std::bind(CmdDeleteObjectSafely, o);
 		}
 		ImGui::EndPopup();
 	}
 	ImGui::PopID();
-	if(op)
+	if (op)
 	{
 		for (auto e = o->subobj.begin(); e != o->subobj.end(); e++)
 			IGOTNode(*e);
@@ -587,7 +514,7 @@ void IGObjectTree()
 	ImGui::End();
 }
 
-Vector3 GetYXZRotVecFromMatrix(Matrix *m)
+Vector3 GetYXZRotVecFromMatrix(Matrix* m)
 {
 	float b = atan2(m->_31, m->_33);
 	float j = atan2(m->_12, m->_22);
@@ -597,599 +524,52 @@ Vector3 GetYXZRotVecFromMatrix(Matrix *m)
 
 constexpr uint32_t swap_rb(uint32_t a) { return (a & 0xFF00FF00) | ((a & 0xFF0000) >> 16) | ((a & 255) << 16); }
 
-GameObject *objtogive = 0;
+GameObject* objtogive = 0;
 uint32_t curtexid = 0;
-
-std::vector<uint32_t> UnsplitDblImage(GameObject* obj, void* data, int type, int width, int height, bool opacity)
-{
-	std::vector<uint32_t> unpacked(width * height, 0xFFFF00FF);
-	uint8_t* ptr = (uint8_t*)data;
-	auto read8 = [&ptr]() {uint8_t val = *(uint8_t*)ptr; ptr += 1; return val; };
-	auto read16 = [&ptr]() {int16_t val = *(int16_t*)ptr; ptr += 2; return val; };
-	auto read32 = [&ptr]() {int32_t val = *(int32_t*)ptr; ptr += 4; return val; };
-	bool weird = false;
-	int numQuads = read32();
-	if (numQuads == 0x40000001) {
-		numQuads = read32();
-		weird = true;
-	}
-	numQuads &= 0xFFFFFF;
-	int numVerts = read32();
-	std::vector<std::array<int32_t, 4>> quadIndices;
-	std::vector<std::array<int16_t, 2>> vertices;
-	quadIndices.resize(numQuads);
-	for (auto& qi : quadIndices)
-		for (auto& c : qi)
-			c = read32();
-	vertices.resize(numVerts);
-	for (auto& v : vertices)
-		for (auto& c : v)
-			c = read32();
-	std::vector<uint32_t> palette;
-	if (type >= 2 && type <= 4) {
-		int numPaletteColors = read32();
-		palette.resize(numPaletteColors);
-		for (uint32_t& c : palette)
-			c = swap_rb(read32());
-	}
-	for (int i = 0; i < numQuads; ++i) {
-		auto& qi = quadIndices[i];
-		auto [lowX, highX] = std::minmax({ vertices[qi[0]][0], vertices[qi[1]][0], vertices[qi[2]][0], vertices[qi[3]][0] });
-		auto [lowY, highY] = std::minmax({ vertices[qi[0]][1], vertices[qi[1]][1], vertices[qi[2]][1], vertices[qi[3]][1] });
-		if(weird)
-			read32();
-		int16_t dw = read16();
-		int16_t dh = read16();
-		int16_t s2 = read16();
-		int16_t s3 = read16();
-		int rw = (s2 >= 0) ? s2 : dw;
-		int rh = (s3 >= 0) ? s3 : dh;
-		if (type == 0) {
-			for (int dy = 0; dy < dh; ++dy) {
-				for (int dx = 0; dx < dw; ++dx) {
-					uint32_t c = swap_rb(read32());
-					if (dx < rw && dy < rh)
-						unpacked[(lowY + dy) * width + (lowX + dx)] = c;
-				}
-			}
-		}
-		else if (type == 2) {
-			for (int dy = 0; dy < dh; ++dy) {
-				for (int dx = 0; dx < dw; ++dx) {
-					uint32_t c = palette[read8()];
-					if (dx < rw && dy < rh)
-						unpacked[(lowY + dy) * width + (lowX + dx)] = c;
-				}
-			}
-		}
-		else if (type == 3) {
-			for (int dy = 0; dy < dh; ++dy) {
-				for (int dx = 0; dx < dw; ++dx) {
-					uint32_t c = palette[read8()] & 0xFFFFFF;
-					if (dx < rw && dy < rh)
-						unpacked[(lowY + dy) * width + (lowX + dx)] = c;
-				}
-			}
-			for (int dy = 0; dy < dh; ++dy) {
-				for (int dx = 0; dx < dw; ++dx) {
-					uint8_t val = read8();
-					if (dx < rw && dy < rh)
-						unpacked[(lowY + dy) * width + (lowX + dx)] |= (uint32_t)val << 24;
-				}
-			}
-		}
-		else if (type == 4) {
-			for (int dy = 0; dy < dh; ++dy) {
-				for (int dx = 0; dx < dw; dx += 2) {
-					uint8_t byte = read8();
-					if (dx < rw && dy < rh)
-						unpacked[(lowY + dy) * width + (lowX + dx)] = palette[byte & 15];
-					if (dx + 1 < rw && dy < rh)
-						unpacked[(lowY + dy) * width + (lowX + dx + 1)] = palette[byte >> 4];
-				}
-			}
-		}
-
-	}
-	if (opacity) {
-		// inverse alpha
-		for (auto& col : unpacked)
-			col ^= 0xFF000000;
-	}
-	else {
-		// force alpha to 255
-		for (auto& col : unpacked)
-			col = 0xFF000000 | (col & 0x00FFFFFF);
-	}
-	return unpacked;
-}
-
-std::vector<uint8_t> SplitDblImage(uint32_t* image, int width, int height) {
-	// NOTE: Texture pieces can only have a max size of 256x256 pixels.
-	// For D3D and OGL renderers, pieces can be non power of 2.
-	// For Glide, they HAVE to be power of 2.
-	// Hence:
-	// This algorithm will split image in 256x256 textures, remaining are upped to power of 2.
-	// Not exactly how the original dbl images were splitted by devs, but good enough.
-
-	std::vector<uint8_t> buffer;
-	auto writeAny = [&buffer](const auto& val) {uint8_t* ptr = (uint8_t*)&val; buffer.insert(buffer.end(), ptr, ptr + sizeof(val)); };
-	auto write16 = [&](int16_t val) {writeAny(val); };
-	auto write32 = [&](int32_t val) {writeAny(val); };
-	auto bitceil = [](uint32_t val) {
-		for (uint32_t t = 0x80000000; t != 0; t >>= 1) {
-			if (t & val) {
-				return (t == val) ? t : (t << 1);
-			}
-		}
-		return 0u;
-		};
-
-	static constexpr int MAX_LENGTH = 256;
-	int numQuadsX = width / MAX_LENGTH + ((width % MAX_LENGTH) ? 1 : 0);
-	int numQuadsY = height / MAX_LENGTH + ((height % MAX_LENGTH) ? 1 : 0);
-	int numQuads = numQuadsX * numQuadsY;
-	int numVertices = (numQuadsX + 1) * (numQuadsY + 1);
-	write32(numQuads);
-	write32(numVertices);
-	for (int y = 0; y < numQuadsY; ++y) {
-		for (int x = 0; x < numQuadsX; ++x) {
-			write32((y + 1) * (numQuadsX + 1) + x);
-			write32((y + 1) * (numQuadsX + 1) + x + 1);
-			write32(y * (numQuadsX + 1) + x + 1);
-			write32(y * (numQuadsX + 1) + x);
-		}
-	}
-	for (int y = 0; y < numQuadsY + 1; ++y) {
-		for (int x = 0; x < numQuadsX + 1; ++x) {
-			write32(std::min(x * MAX_LENGTH, width));
-			write32(std::min(y * MAX_LENGTH, height));
-		}
-	}
-	for (int y = 0; y < numQuadsY; ++y) {
-		for (int x = 0; x < numQuadsX; ++x) {
-			int px0 = x * MAX_LENGTH;
-			int py0 = y * MAX_LENGTH;
-			int px1 = std::min((x + 1) * MAX_LENGTH, width);
-			int py1 = std::min((y + 1) * MAX_LENGTH, height);
-			int sqwidth = px1 - px0;
-			int sqheight = py1 - py0;
-			int texwidth = bitceil(sqwidth);
-			int texheight = bitceil(sqheight);
-			write16(texwidth);
-			write16(texheight);
-			write16(sqwidth);
-			write16(sqheight);
-			for (int v = py0; v < py0+texheight; ++v) {
-				for (int u = px0; u < px0+texwidth; ++u) {
-					if (u < px1 && v < py1)
-						write32(swap_rb(image[v * width + u]) ^ 0xFF000000);
-					else
-						write32(0);
-				}
-			}
-		}
-	}
-	return buffer;
-}
-
-GLuint GetDblImageTexture(GameObject* obj, void* data, int type, int width, int height, bool opacity, bool refresh) {
-	static GameObject* previousObj = nullptr;
-	static GLuint tex = 0;
-	if (!refresh && obj == previousObj)
-		return tex;
-	if (tex)
-		glDeleteTextures(1, &tex);
-	previousObj = obj;
-
-	auto image = UnsplitDblImage(obj, data, type, width, height, opacity);
-	glGenTextures(1, &tex);
-	glBindTexture(GL_TEXTURE_2D, tex);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexImage2D(GL_TEXTURE_2D, 0, 4, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
-	return tex;
-}
-
-static GameObject* nextobjtosel = 0;
-
-void IGDBLList(DBLList& dbl, const std::vector<ClassInfo::ObjectMember>& members, const std::vector<ClassInfo::ObjectComponent>* components = nullptr)
-{
-	size_t memberIndex = 0;
-	std::optional<int> nextComponentIndex = (components && !components->empty()) ? std::make_optional(0) : std::nullopt;
-	
-	const bool memberListMatching = members.size() == dbl.entries.size();
-	if (!memberListMatching) {
-		ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "The properties do not match with the class and routines!");
-	}
-	
-	ImGui::InputScalar("DBL Flags", ImGuiDataType_U32, &dbl.flags);
-	for (auto e = dbl.entries.begin(); e != dbl.entries.end(); e++)
-	{
-		static const ClassInfo::ClassMember oobClassMember = { "", "OOB" };
-		static const ClassInfo::ObjectMember oobObjMember = { &oobClassMember };
-		const auto& [mem, arrayIndex] = (memberIndex < members.size()) ? members[memberIndex] : oobObjMember;
-		std::string nameIndexed;
-		if (arrayIndex != -1)
-			nameIndexed = mem->name + '[' + std::to_string(arrayIndex) + ']';
-		const std::string& name = (arrayIndex != -1) ? nameIndexed : mem->name;
-		ImGui::PushID(memberIndex);
-
-		// component / routine header
-		if (nextComponentIndex && memberIndex == components->at(*nextComponentIndex).startIndex) {
-			const auto& component = components->at(*nextComponentIndex);
-			int componentIndex = *nextComponentIndex;
-			ImGui::SeparatorText(component.name.c_str());
-			ImGui::SameLine(ImGui::GetContentRegionMax().x - 56.0f);
-			nextComponentIndex = (componentIndex + 1 == components->size()) ? std::nullopt : std::make_optional(componentIndex + 1);
-			int newCpntNumber = components->at(componentIndex).number;
-			ImGui::SetNextItemWidth(28.0f);
-			if (ImGui::InputInt("##CpntNum", &newCpntNumber, 0)) {
-				std::string updatedRouteString;
-				bool firstTime = true;
-				for (int cpnt = 0; cpnt < components->size(); ++cpnt) {
-					if (!firstTime)
-						updatedRouteString.push_back(',');
-					firstTime = false;
-					updatedRouteString += components->at(cpnt).name;
-					updatedRouteString += ' ';
-					updatedRouteString += std::to_string((cpnt == componentIndex) ? newCpntNumber : components->at(cpnt).number);
-				}
-				std::string& routstr = std::get<std::string>(dbl.entries[0].value);
-				routstr = std::move(updatedRouteString);
-			}
-			ImGui::SameLine(0.0);
-			ImGui::BeginDisabled(!memberListMatching);
-			if (ImGui::Button("X")) {
-				const int startIndex = component.startIndex;
-				const int numElements = component.numElements;
-				std::string updatedRouteString;
-				bool firstTime = true;
-				for (int cpnt = 0; cpnt < components->size(); ++cpnt) {
-					if (cpnt == componentIndex)
-						continue;
-					if (!firstTime)
-						updatedRouteString.push_back(',');
-					firstTime = false;
-					updatedRouteString += components->at(cpnt).name;
-					updatedRouteString += ' ';
-					updatedRouteString += std::to_string(components->at(cpnt).number);
-				}
-				std::string& routstr = std::get<std::string>(dbl.entries[0].value);
-				routstr = std::move(updatedRouteString);
-				deferredCommand = [&dbl, startIndex, numElements]()
-					{
-						auto it = dbl.entries.begin() + startIndex;
-						dbl.entries.erase(it, it + numElements);
-					};
-			}
-			if (ImGui::IsItemHovered()) {
-				ImGui::SetTooltip("Remove routine");
-			}
-			ImGui::EndDisabled();
-		}
-
-		if (mem->isProtected)
-			ImGui::BeginDisabled();
-		ImGui::Text("%1X", e->flags >> 4);
-		ImGui::SameLine();
-		using ET = DBLEntry::EType;
-		switch (e->type)
-		{
-		case ET::UNDEFINED:
-			ImGui::Text("0"); break;
-		case ET::DOUBLE:
-			ImGui::InputDouble(name.c_str(), &std::get<double>(e->value)); break;
-		case ET::FLOAT:
-			ImGui::InputFloat(name.c_str(), &std::get<float>(e->value)); break;
-		case ET::INT:
-		{
-			uint32_t& ref = std::get<uint32_t>(e->value);
-			if (mem->type == "BOOL") {
-				bool val = ref;
-				if (ImGui::Checkbox(name.c_str(), &val))
-					ref = val ? 1 : 0;
-			}
-			else if (mem->type == "ENUM") {
-				if (ImGui::BeginCombo(name.c_str(), mem->valueChoices[ref].c_str())) {
-					for (size_t i = 0; i < mem->valueChoices.size(); ++i)
-						if (ImGui::Selectable(mem->valueChoices[i].c_str(), ref == (uint32_t)i))
-							ref = (uint32_t)i;
-					ImGui::EndCombo();
-				}
-			}
-			else {
-				ImGui::InputInt(name.c_str(), (int*)&ref);
-			}
-			break;
-		}
-		case ET::STRING:
-		case ET::FILE:
-		{
-			auto& str = std::get<std::string>(e->value);
-			//IGStdStringInput((e->type == 5) ? "Filename" : "String", str);
-			IGStdStringInput(name.c_str(), str);
-			break;
-		}
-		case ET::TERMINATOR:
-			ImGui::Separator(); break;
-		case ET::DATA: {
-			auto& data = std::get<std::vector<uint8_t>>(e->value);
-			ImGui::Text("Data (%s): %zu bytes", name.c_str(), data.size());
-			ImGui::SameLine();
-			if (ImGui::SmallButton("Export")) {
-				FILE* file;
-				fopen_s(&file, "c47data.bin", "wb");
-				fwrite(data.data(), data.size(), 1, file);
-				fclose(file);
-			}
-			ImGui::SameLine();
-			if (ImGui::SmallButton("Import")) {
-				FILE* file;
-				fopen_s(&file, "c47data.bin", "rb");
-				fseek(file, 0, SEEK_END);
-				auto len = ftell(file);
-				fseek(file, 0, SEEK_SET);
-				data.resize(len);
-				fread(data.data(), data.size(), 1, file);
-				fclose(file);
-			}
-			if (name == "Squares") {
-				std::string& name = std::get<std::string>((e + 1)->value);
-				uint32_t& width = std::get<uint32_t>((e + 2)->value);
-				uint32_t& height = std::get<uint32_t>((e + 3)->value);
-				uint32_t& picSplitX = std::get<uint32_t>((e + 4)->value);
-				uint32_t& picSplitY = std::get<uint32_t>((e + 5)->value);
-				uint32_t& opacity = std::get<uint32_t>((e + 6)->value);
-				uint32_t& format = std::get<uint32_t>((e + 12)->value);
-				uint32_t& picSize = std::get<uint32_t>((e + 13)->value);
-				bool refresh = false;
-				if (ImGui::Button("Import image")) {
-					auto fpath = GuiUtils::OpenDialogBox("PNG Image\0*.png\0\0\0\0", "png");
-					if (!fpath.empty()) {
-						int impWidth, impHeight, impChannels;
-						auto image = stbi_load(fpath.u8string().c_str(), &impWidth, &impHeight, &impChannels, 4);
-						data = SplitDblImage((uint32_t*)image, impWidth, impHeight);
-						width = impWidth;
-						height = impHeight;
-						picSplitX = 0;
-						picSplitY = 0;
-						format = 0;
-						picSize = 0;
-						stbi_image_free(image);
-						refresh = true;
-					}
-				}
-				if (!data.empty()) {
-					ImGui::SameLine();
-					if (ImGui::Button("Export image")) {
-						auto fname = std::filesystem::path(name).stem().string() + ".png";
-						auto fpath = GuiUtils::SaveDialogBox("PNG Image\0*.png\0\0\0\0", "png", fname.c_str());
-						if (!fpath.empty()) {
-							auto image = UnsplitDblImage(selobj, data.data(), format, width, height, opacity);
-							stbi_write_png(fpath.u8string().c_str(), width, height, 4, image.data(), 0);
-						}
-					}
-					GLuint tex = GetDblImageTexture(selobj, data.data(), format, width, height, opacity, refresh);
-					int dispHeight = std::min(128u, height);
-					int dispWidth = width * dispHeight / height;
-					ImGui::Image((void*)(uintptr_t)tex, ImVec2((float)dispWidth, (float)dispHeight));
-				}
-			}
-			break;
-		}
-		case ET::ZGEOMREF:
-			if (auto& obj = std::get<GORef>(e->value); obj.valid()) {
-				ImGui::LabelText(name.c_str(), "Object %s::%s", ClassInfo::GetObjTypeString(obj->type), obj->name.c_str());
-				if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-					nextobjtosel = obj.get();
-			}
-			else
-				ImGui::LabelText(name.c_str(), "Object <Invalid>");
-
-			if (ImGui::BeginPopupContextItem("ObjRefMenu")) {
-				if (ImGui::MenuItem("Clear"))
-					e->value = GORef();
-				ImGui::EndPopup();
-			}
-			if (ImGui::BeginDragDropTarget())
-			{
-				if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("GameObject"))
-				{
-					e->value.emplace<GORef>(*(GameObject**)pl->Data);
-				}
-				ImGui::EndDragDropTarget();
-			}
-			break;
-		case ET::ZGEOMREFTAB: {
-			auto& vec = std::get<std::vector<GORef>>(e->value);
-			if (ImGui::BeginListBox("##Objlist", ImVec2(0, 64))) {
-				int index = 0;
-				int removingIndex = -1;
-				for (auto& obj : vec)
-				{
-					ImGui::PushID(index);
-					if (obj.valid())
-						ImGui::Text("%s", obj->name.c_str());
-					else
-						ImGui::TextUnformatted("<Invalid>");
-					if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-						nextobjtosel = obj.get();
-					if (ImGui::BeginPopupContextItem("ObjRefMenu")) {
-						if (ImGui::MenuItem("Nullify"))
-							obj.deref();
-						if (ImGui::MenuItem("Remove"))
-							removingIndex = index;
-						ImGui::EndPopup();
-					}
-					if (ImGui::BeginDragDropTarget())
-					{
-						if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("GameObject"))
-						{
-							obj = *(GameObject**)pl->Data;
-						}
-						ImGui::EndDragDropTarget();
-					}
-					ImGui::PopID();
-					index += 1;
-				}
-				ImGui::EndListBox();
-				ImGui::SameLine();
-				ImGui::BeginGroup();
-				ImGui::Text("%s\n\nCount:", name.c_str());
-				ImGui::SetNextItemWidth(-1.0f);
-				uint32_t listCount = (uint32_t)vec.size();
-				if (ImGui::InputScalar("##ListLabel", ImGuiDataType_U32, &listCount, nullptr, nullptr, nullptr, ImGuiInputTextFlags_EnterReturnsTrue))
-					vec.resize(listCount);
-				ImGui::EndGroup();
-
-				if (removingIndex >= 0) {
-					vec.erase(vec.begin() + removingIndex);
-				}
-			}
-			break;
-		}
-		case ET::MSG:
-			IGMessageValue(name.c_str(), std::get<uint32_t>(e->value));
-			break;
-		case ET::SNDREF: {
-			IGAudioRef(name.c_str(), std::get<AudioRef>(e->value));
-			break;
-		}
-		case ET::SCRIPT: {
-			DBLList& dbl = std::get<DBLList>(e->value);
-
-			std::vector<ClassInfo::ClassMember> scriptBody;
-			static std::vector<ClassInfo::ObjectMember> oScriptBody;
-			oScriptBody.clear();
-			if (!dbl.entries.empty()) {
-				if (ImGui::Button("Update script")) {
-					try {
-						const auto& scriptFile = std::get<std::string>(dbl.entries.at(0).value);
-						const auto& scriptPropertiesString = std::get<std::string>(dbl.entries.at(1).value);
-
-						ScriptParser parser(g_scene);
-						parser.parseFile(scriptFile);
-						auto newPropertiesString = parser.getNativeImportPropertyList(parser.lastScript);
-
-						auto oldPropertyList = ClassInfo::ProcessClassMemberListString(scriptPropertiesString);
-						auto newPropertyList = ClassInfo::ProcessClassMemberListString(newPropertiesString);
-						std::vector<ClassInfo::ObjectMember> oldObjectMembers;
-						std::vector<ClassInfo::ObjectMember> newObjectMembers;
-						ClassInfo::AddDBLMemberInfo(oldObjectMembers, oldPropertyList);
-						ClassInfo::AddDBLMemberInfo(newObjectMembers, newPropertyList);
-
-						std::vector<DBLEntry> newDblEntries;
-						newDblEntries.reserve(2 + newPropertyList.size());
-						DBLEntry newDbl0 = dbl.entries.at(0);
-						DBLEntry newDbl1 = dbl.entries.at(1);
-						newDbl1.value = newPropertiesString;
-
-						auto memberKey = [](const ClassInfo::ObjectMember& member)
-							{
-								return std::make_tuple(member.info->name, member.arrayIndex);
-							};
-						using MemberKeyType = std::invoke_result_t<decltype(memberKey), ClassInfo::ObjectMember>;
-						std::map<MemberKeyType, const DBLEntry*> originalDblEntries;
-						if (dbl.entries.size() != oldObjectMembers.size() + 2)
-							throw "Num of old props does not match count in member list string";
-						for (size_t i = 0; i < oldObjectMembers.size(); ++i) {
-							originalDblEntries[memberKey(oldObjectMembers[i])] = &dbl.entries[2 + i];
-						}
-
-						DBLList temp;
-						temp.flags = dbl.flags;
-						temp.entries.push_back(newDbl0);
-						temp.entries.push_back(newDbl1);
-						temp.addMembers(newObjectMembers);
-						assert(temp.entries.size() == newObjectMembers.size() + 2);
-
-						for (size_t i = 0; i < newObjectMembers.size(); ++i) {
-							auto& newEntry = temp.entries[2 + i];
-							auto newKey = memberKey(newObjectMembers[i]);
-							if (auto it = originalDblEntries.find(newKey); it != originalDblEntries.end()) {
-								// members coexist in old & new member list -> keep old value
-								if (newEntry.type == it->second->type)
-									newEntry.value = it->second->value;
-							}
-						}
-
-						dbl = std::move(temp);
-					}
-					catch (const ScriptParserError& error) {
-						MessageBoxA(hWindow, error.message.c_str(), "Script parser error", 16);
-					}
-					catch (const char* error) {
-						MessageBoxA(hWindow, error, "Script parser error", 16);
-					}
-				}
-
-				static const ClassInfo::ClassMember scriptHeader[2] = { {"", "ScriptFile"}, {"", "ScriptMembers", {}, {}, 1, true} };
-				oScriptBody = { {&scriptHeader[0]}, {&scriptHeader[1]} };
-
-				const auto& memberListString = std::get<std::string>(dbl.entries.at(1).value);
-				scriptBody = ClassInfo::ProcessClassMemberListString(memberListString);
-				ClassInfo::AddDBLMemberInfo(oScriptBody, scriptBody);
-			}
-
-			ImGui::Indent();
-			IGDBLList(dbl, oScriptBody);
-			ImGui::Unindent();
-			break;
-		}
-		default:
-			ImGui::Text("Unknown type %u", e->type); break;
-		}
-		if (mem->isProtected)
-			ImGui::EndDisabled();
-		ImGui::PopID();
-		memberIndex += 1;
-	}
-}
 
 void IGObjectInfo()
 {
-	nextobjtosel = 0;
+	g_editorState.nextobjtosel = 0;
 	ImGui::SetNextWindowPos(ImVec2(965, 23), ImGuiCond_FirstUseEver);
 	ImGui::SetNextWindowSize(ImVec2(310, 425), ImGuiCond_FirstUseEver);
 	ImGui::Begin("Object information");
-	if (!selobj)
+	if (!g_editorState.selobj)
 		ImGui::Text("No object selected.");
 	else {
-		ImGui::BeginDisabled(isRootObject(selobj));
+		ImGui::BeginDisabled(isRootObject(g_editorState.selobj));
 		if (ImGui::Button("Duplicate"))
-			CmdDuplicateObjectAndAdapt(selobj);
+			CmdDuplicateObjectAndAdapt(g_editorState.selobj);
 		ImGui::SameLine();
 		if (ImGui::Button("Delete"))
-			deferredCommand = std::bind(CmdDeleteObjectSafely, selobj);
+			g_editorState.deferredCommand = std::bind(CmdDeleteObjectSafely, g_editorState.selobj);
 
 		if (ImGui::Button("Set to be given"))
-			objtogive = selobj;
+			objtogive = g_editorState.selobj;
 		ImGui::EndDisabled();
 		ImGui::SameLine();
 		if (ImGui::Button("Give it here!"))
-			if(objtogive)
-				g_scene.GiveObject(objtogive, selobj);
+			if (objtogive)
+				g_scene.GiveObject(objtogive, g_editorState.selobj);
 
 		if (ImGui::Button("Find in graph"))
 			findsel = true;
-		if (selobj->parent)
+		if (g_editorState.selobj->parent)
 		{
 			ImGui::SameLine();
 			if (ImGui::Button("Select parent"))
-				selobj = selobj->parent;
+				g_editorState.selobj = g_editorState.selobj->parent;
 		}
 		ImGui::Separator();
 
-		ImGui::Text("%s (%i, %04X) %s", ClassInfo::GetObjTypeString(selobj->type), selobj->type, selobj->flags, selobj->isIncludedScene ? "Included Scene" : "");
-		IGStdStringInput("Name", selobj->name);
-		ImGui::DragFloat3("Position", &selobj->matrix._41);
+		ImGui::Text("%s (%i, %04X) %s", ClassInfo::GetObjTypeString(g_editorState.selobj->type), g_editorState.selobj->type, g_editorState.selobj->flags, g_editorState.selobj->isIncludedScene ? "Included Scene" : "");
+		IGStdStringInput("Name", g_editorState.selobj->name);
+		ImGui::DragFloat3("Position", &g_editorState.selobj->matrix._41);
 		/*for (int i = 0; i < 3; i++) {
 			ImGui::PushID(i);
-			ImGui::DragFloat3((i==0) ? "Matrix" : "", selobj->matrix.m[i]);
+			ImGui::DragFloat3((i==0) ? "Matrix" : "", g_editorState.selobj->matrix.m[i]);
 			ImGui::PopID();
 		}*/
-		Vector3 rota = GetYXZRotVecFromMatrix(&selobj->matrix);
+		Vector3 rota = GetYXZRotVecFromMatrix(&g_editorState.selobj->matrix);
 		rota *= 180.0f * (float)M_1_PI;
 		if (ImGui::DragFloat3("Orientation", &rota.x))
 		{
@@ -1197,9 +577,9 @@ void IGObjectInfo()
 			Matrix my = Matrix::getRotationYMatrix(rota.y);
 			Matrix mx = Matrix::getRotationXMatrix(rota.x);
 			Matrix mz = Matrix::getRotationZMatrix(rota.z);
-			selobj->matrix = mz * mx * my * Matrix::getTranslationMatrix(selobj->matrix.getTranslationVector());
+			g_editorState.selobj->matrix = mz * mx * my * Matrix::getTranslationMatrix(g_editorState.selobj->matrix.getTranslationVector());
 		}
-		ImGui::Text("Num. references: %zu", selobj->getRefCount());
+		ImGui::Text("Num. references: %zu", g_editorState.selobj->getRefCount());
 		if (ImGui::CollapsingHeader("Properties (DBL)"))
 		{
 			if (ImGui::Button("Add routine")) {
@@ -1209,7 +589,7 @@ void IGObjectInfo()
 				static ImGuiTextFilter filter;
 				filter.Draw();
 				std::unordered_set<std::string> allowedTypes;
-				for (int clid = selobj->type; clid != -1; clid = ClassInfo::GetObjTypeParentType(clid)) {
+				for (int clid = g_editorState.selobj->type; clid != -1; clid = ClassInfo::GetObjTypeParentType(clid)) {
 					allowedTypes.insert(ClassInfo::GetObjTypeString(clid));
 				}
 				for (const auto& [name, memlist] : g_classMemberLists) {
@@ -1223,23 +603,23 @@ void IGObjectInfo()
 						continue;
 
 					if (ImGui::MenuItem(name.c_str())) {
-						std::string& routstr = std::get<std::string>(selobj->dbl.entries[0].value);
+						std::string& routstr = std::get<std::string>(g_editorState.selobj->dbl.entries[0].value);
 						if (!routstr.empty())
 							routstr += ',';
 						routstr += name;
 						routstr += " 0";
 						std::vector<ClassInfo::ObjectMember> objmems;
 						ClassInfo::AddDBLMemberInfo(objmems, memlist);
-						selobj->dbl.addMembers(objmems);
+						g_editorState.selobj->dbl.addMembers(objmems);
 					}
 				}
 				ImGui::EndPopup();
 			}
 			std::vector<ClassInfo::ObjectComponent> components;
-			auto members = ClassInfo::GetMemberNames(selobj, &components);
-			IGDBLList(selobj->dbl, members, &components);
+			auto members = ClassInfo::GetMemberNames(g_editorState.selobj, &components);
+			IGDBLList(g_editorState, g_editorState.selobj->dbl, members, &components);
 		}
-		if (selobj->mesh && ImGui::CollapsingHeader("Mesh"))
+		if (g_editorState.selobj->mesh && ImGui::CollapsingHeader("Mesh"))
 		{
 			static const char* modelFileFilter = "3D Model\0*.glb;*.gltf;*.dae;*.blend;*.obj;*.ogex;*.fbx\0"
 				"glTF 2.0 Binary (*.glb)\0*.glb\0"
@@ -1254,23 +634,23 @@ void IGObjectInfo()
 				auto filepath = GuiUtils::OpenDialogBox(modelFileFilter, "glb");
 				if (!filepath.empty()) {
 					if (auto optMesh = ImportWithAssimp(filepath)) {
-						if (!selobj->mesh)
-							selobj->mesh = std::make_shared<Mesh>();
-						*selobj->mesh = std::move(optMesh->first);
+						if (!g_editorState.selobj->mesh)
+							g_editorState.selobj->mesh = std::make_shared<Mesh>();
+						*g_editorState.selobj->mesh = std::move(optMesh->first);
 						if (optMesh->second) {
-							selobj->excChunk = std::make_shared<Chunk>(std::move(*optMesh->second));
+							g_editorState.selobj->excChunk = std::make_shared<Chunk>(std::move(*optMesh->second));
 							// set exchunk to every other object sharing the same mesh
 							auto walkObj = [](GameObject* obj, auto& rec) -> void {
-								if (obj->mesh == selobj->mesh)
-									obj->excChunk = std::make_shared<Chunk>(*selobj->excChunk);
+								if (obj->mesh == g_editorState.selobj->mesh)
+									obj->excChunk = std::make_shared<Chunk>(*g_editorState.selobj->excChunk);
 								for (GameObject* child : obj->subobj)
 									rec(child, rec);
 								};
 							walkObj(g_scene.superroot, walkObj);
 						}
 						//else
-						//	selobj->excChunk = nullptr;
-						InvalidateMesh(selobj->mesh.get());
+						//	g_editorState.selobj->excChunk = nullptr;
+						InvalidateMesh(g_editorState.selobj->mesh.get());
 					}
 					// even when mesh import fails, new textures may be imported
 					UncacheAllTextures();
@@ -1281,7 +661,7 @@ void IGObjectInfo()
 			if (ImGui::Button("Export")) {
 				auto filepath = GuiUtils::SaveDialogBox(modelFileFilter, "glb");
 				if (!filepath.empty()) {
-					ExportWithAssimp(*selobj->mesh, filepath, selobj->excChunk.get());
+					ExportWithAssimp(*g_editorState.selobj->mesh, filepath, g_editorState.selobj->excChunk.get());
 				}
 			}
 			ImGui::SameLine();
@@ -1298,7 +678,7 @@ void IGObjectInfo()
 				ImGui::EndDisabled();
 				ImGui::Checkbox("Invert faces", &invertFaces);
 				if (ImGui::Button("Apply")) {
-					Mesh* mesh = selobj->mesh.get();
+					Mesh* mesh = g_editorState.selobj->mesh.get();
 					if (doScale) {
 						float* verts = mesh->vertices.data();
 						for (size_t i = 0; i < mesh->vertices.size(); i += 3) {
@@ -1310,13 +690,13 @@ void IGObjectInfo()
 					if (invertFaces) {
 						uint16_t* triIndices = mesh->triindices.data();
 						uint16_t* quadIndices = mesh->quadindices.data();
-						bool hasFtx = !selobj->mesh->ftxFaces.empty();
+						bool hasFtx = !g_editorState.selobj->mesh->ftxFaces.empty();
 						assert(hasFtx);
-						float* uvCoords = (float*)selobj->mesh->textureCoords.data();
+						float* uvCoords = (float*)g_editorState.selobj->mesh->textureCoords.data();
 						using UVQuad = std::array<std::array<float, 2>, 4>;
 						static_assert(sizeof(UVQuad) == 4 * 8);
 						UVQuad* uvQuads = (UVQuad*)uvCoords;
-						uint16_t* ftxFace = (uint16_t*)selobj->mesh->ftxFaces.data();
+						uint16_t* ftxFace = (uint16_t*)g_editorState.selobj->mesh->ftxFaces.data();
 						for (uint32_t i = 0; i < mesh->getNumTris(); ++i) {
 							std::swap(triIndices[0], triIndices[2]);
 							UVQuad& q = *uvQuads;
@@ -1340,49 +720,49 @@ void IGObjectInfo()
 			}
 
 			ImGui::AlignTextToFramePadding();
-			ImGui::Text("Ref count: %li", selobj->mesh.use_count());
+			ImGui::Text("Ref count: %li", g_editorState.selobj->mesh.use_count());
 			ImGui::SameLine();
 			if (ImGui::Button("Make unique"))
-				selobj->mesh = std::make_unique<Mesh>(*selobj->mesh);
-			ImVec4 c = ImGui::ColorConvertU32ToFloat4(swap_rb(selobj->color));
+				g_editorState.selobj->mesh = std::make_unique<Mesh>(*g_editorState.selobj->mesh);
+			ImVec4 c = ImGui::ColorConvertU32ToFloat4(swap_rb(g_editorState.selobj->color));
 			if (ImGui::ColorEdit4("Color", &c.x, 0))
-				selobj->color = swap_rb(ImGui::ColorConvertFloat4ToU32(c));
-			ImGui::Text("Vertex count: %zu", selobj->mesh->getNumVertices());
-			ImGui::Text("Quad count:   %zu", selobj->mesh->getNumQuads());
-			ImGui::Text("Tri count:    %zu", selobj->mesh->getNumTris());
-			ImGui::Text("Weird: 0x%X", selobj->mesh->weird);
-			if (selobj->mesh->extension) {
+				g_editorState.selobj->color = swap_rb(ImGui::ColorConvertFloat4ToU32(c));
+			ImGui::Text("Vertex count: %zu", g_editorState.selobj->mesh->getNumVertices());
+			ImGui::Text("Quad count:   %zu", g_editorState.selobj->mesh->getNumQuads());
+			ImGui::Text("Tri count:    %zu", g_editorState.selobj->mesh->getNumTris());
+			ImGui::Text("Weird: 0x%X", g_editorState.selobj->mesh->weird);
+			if (g_editorState.selobj->mesh->extension) {
 				ImGui::TextUnformatted("--- EXTENSION ---");
-				ImGui::Text("Type: %u", selobj->mesh->extension->type);
-				const int numTexAnims = (selobj->mesh->extension->type == 4) ? 2 : 1;
+				ImGui::Text("Type: %u", g_editorState.selobj->mesh->extension->type);
+				const int numTexAnims = (g_editorState.selobj->mesh->extension->type == 4) ? 2 : 1;
 				for (int i = 0; i < numTexAnims; ++i) {
-					const auto& texAnim = selobj->mesh->extension->texAnims[i];
+					const auto& texAnim = g_editorState.selobj->mesh->extension->texAnims[i];
 					ImGui::Text("TexAnim%i Frames size: %zu", i, texAnim.frames.size());
 					ImGui::Text("TexAnim%i Name: %s", i, texAnim.name.c_str());
 				}
 			}
 		}
-		if (selobj->line && ImGui::CollapsingHeader("Line")) {
-			ImVec4 c = ImGui::ColorConvertU32ToFloat4(swap_rb(selobj->color));
+		if (g_editorState.selobj->line && ImGui::CollapsingHeader("Line")) {
+			ImVec4 c = ImGui::ColorConvertU32ToFloat4(swap_rb(g_editorState.selobj->color));
 			if (ImGui::ColorEdit4("Color", &c.x, 0))
-				selobj->color = swap_rb(ImGui::ColorConvertFloat4ToU32(c));
-			ImGui::Text("Vertex count: %zu", selobj->line->getNumVertices());
+				g_editorState.selobj->color = swap_rb(ImGui::ColorConvertFloat4ToU32(c));
+			ImGui::Text("Vertex count: %zu", g_editorState.selobj->line->getNumVertices());
 			std::string termstr;
-			for (uint32_t t : selobj->line->terms)
+			for (uint32_t t : g_editorState.selobj->line->terms)
 				termstr += std::to_string(t) + ',';
 			ImGui::Text("Terms: %s", termstr.c_str());
 
 		}
-		if (selobj->mesh && ImGui::CollapsingHeader("FTXO")) {
+		if (g_editorState.selobj->mesh && ImGui::CollapsingHeader("FTXO")) {
 			// TODO: place this in "DebugUI.cpp"
 			if (ImGui::Button("Change texture")) {
-				uint16_t* ftxFace = (uint16_t*)selobj->mesh->ftxFaces.data();
-				uint32_t numFaces = selobj->mesh->ftxFaces.size();
+				uint16_t* ftxFace = (uint16_t*)g_editorState.selobj->mesh->ftxFaces.data();
+				uint32_t numFaces = g_editorState.selobj->mesh->ftxFaces.size();
 				for (size_t i = 0; i < numFaces; ++i) {
 					ftxFace[2] = curtexid;
 					ftxFace += 6;
 				}
-				InvalidateMesh(selobj->mesh.get());
+				InvalidateMesh(g_editorState.selobj->mesh.get());
 			}
 			ImGui::SameLine();
 			static Mesh::FTXFace newFace{ 0,0,0,0,0,0 };
@@ -1390,28 +770,28 @@ void IGObjectInfo()
 				ImGui::OpenPopup("EditFTX");
 			}
 			if (ImGui::BeginPopup("EditFTX")) {
-				for(int i = 0; i < 6; ++i)
+				for (int i = 0; i < 6; ++i)
 					ImGui::InputScalar(std::to_string(i).c_str(), ImGuiDataType_U16, &newFace[i], nullptr, nullptr, "%04X", ImGuiInputTextFlags_CharsHexadecimal);
 				if (ImGui::Button("Apply")) {
-					for (auto& ftxFace : selobj->mesh->ftxFaces)
+					for (auto& ftxFace : g_editorState.selobj->mesh->ftxFaces)
 						ftxFace = newFace;
-					InvalidateMesh(selobj->mesh.get());
+					InvalidateMesh(g_editorState.selobj->mesh.get());
 				}
 				ImGui::EndPopup();
 			}
-			if (!selobj->mesh->ftxFaces.empty()) {
-				float* uvCoords = (float*)selobj->mesh->textureCoords.data();
-				float* uvCoords2 = (float*)selobj->mesh->lightCoords.data();
-				uint16_t* ftxFace = (uint16_t*)selobj->mesh->ftxFaces.data();
-				size_t numFaces = selobj->mesh->getNumQuads() + selobj->mesh->getNumTris();
+			if (!g_editorState.selobj->mesh->ftxFaces.empty()) {
+				float* uvCoords = (float*)g_editorState.selobj->mesh->textureCoords.data();
+				float* uvCoords2 = (float*)g_editorState.selobj->mesh->lightCoords.data();
+				uint16_t* ftxFace = (uint16_t*)g_editorState.selobj->mesh->ftxFaces.data();
+				size_t numFaces = g_editorState.selobj->mesh->getNumQuads() + g_editorState.selobj->mesh->getNumTris();
 				size_t numTexFaces = 0, numLitFaces = 0;
-				for (auto& ftxFace : selobj->mesh->ftxFaces) {
+				for (auto& ftxFace : g_editorState.selobj->mesh->ftxFaces) {
 					if (ftxFace[0] & FTXFlag::textureMask) ++numTexFaces;
 					if (ftxFace[0] & FTXFlag::lightMapMask) ++numLitFaces;
 				}
-				ImGui::Text("Num     Faces:  %zu (%zu)", selobj->mesh->ftxFaces.size(), numFaces);
-				ImGui::Text("Num Tex Faces:  %zu (%zu)", selobj->mesh->textureCoords.size() / 8, numTexFaces);
-				ImGui::Text("Num Lit Faces:  %zu (%zu)", selobj->mesh->lightCoords.size() / 8, numLitFaces);
+				ImGui::Text("Num     Faces:  %zu (%zu)", g_editorState.selobj->mesh->ftxFaces.size(), numFaces);
+				ImGui::Text("Num Tex Faces:  %zu (%zu)", g_editorState.selobj->mesh->textureCoords.size() / 8, numTexFaces);
+				ImGui::Text("Num Lit Faces:  %zu (%zu)", g_editorState.selobj->mesh->lightCoords.size() / 8, numLitFaces);
 				ImGui::Separator();
 				for (size_t i = 0; i < numFaces; ++i) {
 					ImGui::Text("%04X %04X %04X %04X %04X %04X", ftxFace[0], ftxFace[1], ftxFace[2], ftxFace[3], ftxFace[4], ftxFace[5]);
@@ -1429,30 +809,30 @@ void IGObjectInfo()
 			else
 				ImGui::Text("No FTX");
 		}
-		if (selobj->light && ImGui::CollapsingHeader("Light"))
+		if (g_editorState.selobj->light && ImGui::CollapsingHeader("Light"))
 		{
 			char s[] = "Param ?\0";
 			for (int i = 0; i < 7; i++)
 			{
 				s[6] = '0' + i;
-				ImGui::InputScalar(s, ImGuiDataType_U32, &selobj->light->param[i], 0, 0, "%08X", ImGuiInputTextFlags_CharsHexadecimal);
+				ImGui::InputScalar(s, ImGuiDataType_U32, &g_editorState.selobj->light->param[i], 0, 0, "%08X", ImGuiInputTextFlags_CharsHexadecimal);
 			}
 		}
-		if (selobj->excChunk && ImGui::CollapsingHeader("EXC")) {
+		if (g_editorState.selobj->excChunk && ImGui::CollapsingHeader("EXC")) {
 			if (ImGui::Button("Export EXC")) {
 				auto fpath = GuiUtils::SaveDialogBox("Bin file\0*.*\0\0\0\0\0", "bin");
 				if (!fpath.empty()) {
 					FILE* file;
 					_wfopen_s(&file, fpath.c_str(), L"wb");
 					if (file) {
-						auto str = selobj->excChunk->saveToString();
+						auto str = g_editorState.selobj->excChunk->saveToString();
 						fwrite(str.data(), str.size(), 1, file);
 						fclose(file);
 					}
 				}
 			}
 			if (ImGui::Button("Dump HMTX")) {
-				Chunk* hmtx = selobj->excChunk->findSubchunk('HMTX');
+				Chunk* hmtx = g_editorState.selobj->excChunk->findSubchunk('HMTX');
 				int mid = 0;
 				for (auto& md : hmtx->multidata) {
 					double* mtx = (double*)md.data();
@@ -1464,26 +844,26 @@ void IGObjectInfo()
 				}
 			}
 			auto walkChunk = [](Chunk* chk, auto& rec) -> void {
-				std::string tag{ (char*)&chk->tag, 4};
+				std::string tag{ (char*)&chk->tag, 4 };
 				if (ImGui::TreeNode(chk, "%s", tag.c_str())) {
 					for (Chunk& sub : chk->subchunks)
 						rec(&sub, rec);
 					ImGui::TreePop();
 				}
 				};
-			walkChunk(selobj->excChunk.get(), walkChunk);
+			walkChunk(g_editorState.selobj->excChunk.get(), walkChunk);
 		}
 		if (ImGui::CollapsingHeader("Referenced by")) {
 			auto inspectDbl = [](const DBLList& dbl, const GameObject* obj, const auto& rec) -> void {
 				for (const auto& entry : dbl.entries) {
 					if (const GORef* ref = std::get_if<GORef>(&entry.value)) {
-						if (ref->get() == selobj) {
+						if (ref->get() == g_editorState.selobj) {
 							ImGui::BulletText("%s", obj->getPath().c_str());
 						}
 					}
 					else if (const auto* list = std::get_if<std::vector<GORef>>(&entry.value)) {
 						for (const GORef& ref : *list) {
-							if (ref.get() == selobj) {
+							if (ref.get() == g_editorState.selobj) {
 								ImGui::BulletText("%s", obj->getPath().c_str());
 							}
 						}
@@ -1503,7 +883,7 @@ void IGObjectInfo()
 		}
 	}
 	ImGui::End();
-	if (nextobjtosel) selobj = nextobjtosel;
+	if (g_editorState.nextobjtosel) g_editorState.selobj = g_editorState.nextobjtosel;
 }
 
 void CmdSaveScene()
@@ -1909,12 +1289,12 @@ void IGZDefines()
 	std::vector<ClassInfo::ObjectMember> members;
 	ClassInfo::AddDBLMemberInfo(members, classMembers);
 
-	nextobjtosel = nullptr;
+	g_editorState.nextobjtosel = nullptr;
 	ImGui::Begin("ZDefines", &wndShowZDefines);
-	IGDBLList(g_scene.zdefValues, members);
+	IGDBLList(g_editorState, g_scene.zdefValues, members);
 	ImGui::End();
-	if (nextobjtosel)
-		selobj = nextobjtosel;
+	if (g_editorState.nextobjtosel)
+		g_editorState.selobj = g_editorState.nextobjtosel;
 }
 
 GORef g_pathfinderObject;
@@ -2136,19 +1516,19 @@ void RenderPathfinderInfo()
 	glLoadIdentity();
 }
 
-GameObject* FindObjectNamed(const char *name, GameObject *sup = g_scene.rootobj)
+GameObject* FindObjectNamed(const char* name, GameObject* sup = g_scene.rootobj)
 {
 	if (sup->name == name)
 		return sup;
 	else
 		for (auto e = sup->subobj.begin(); e != sup->subobj.end(); e++) {
-			GameObject *r = FindObjectNamed(name, *e);
+			GameObject* r = FindObjectNamed(name, *e);
 			if (r) return r;
 		}
 	return 0;
 }
 
-void RenderObject(GameObject *o, const Matrix& parentTransform)
+void RenderObject(GameObject* o, const Matrix& parentTransform)
 {
 	Matrix transform = o->matrix * parentTransform;
 	if (o->mesh && (o->flags & 0x20) && IsObjectVisible(o)) {
@@ -2215,13 +1595,13 @@ bool IsRayIntersectingFace(const Vector3& raystart, const Vector3& raydir, float
 	return true;
 }
 
-GameObject *IsRayIntersectingObject(const Vector3& raystart, const Vector3& raydir, GameObject *o, const Matrix& worldmtx)
+GameObject* IsRayIntersectingObject(const Vector3& raystart, const Vector3& raydir, GameObject* o, const Matrix& worldmtx)
 {
 	float d;
 	Matrix objmtx = o->matrix * worldmtx;
 	if (o->mesh && IsObjectVisible(o))
 	{
-		Mesh *m = o->mesh.get();
+		Mesh* m = o->mesh.get();
 		float* vertices = (o->excChunk && o->excChunk->findSubchunk('LCHE')) ? ApplySkinToMesh(m, o->excChunk.get()) : m->vertices.data();
 		for (size_t i = 0; i < m->getNumQuads(); i++)
 			if (IsRayIntersectingFace<4>(raystart, raydir, vertices, m->quadindices.data() + i * 4, objmtx))
@@ -2231,7 +1611,7 @@ GameObject *IsRayIntersectingObject(const Vector3& raystart, const Vector3& rayd
 					bestpickobj = o;
 					bestpickintersectionpnt = finalintersectpnt;
 				}
-		for(size_t i = 0; i < m->getNumTris(); i++)
+		for (size_t i = 0; i < m->getNumTris(); i++)
 			if (IsRayIntersectingFace<3>(raystart, raydir, vertices, m->triindices.data() + i * 3, objmtx))
 				if ((d = (finalintersectpnt - campos).sqlen2xz()) < bestpickdist)
 				{
@@ -2249,11 +1629,11 @@ void UIClean()
 {
 	UncacheAllTextures();
 	UncacheAllMeshes();
-	selobj = nullptr;
+	g_editorState.selobj = nullptr;
 	objVisibilityMap.clear();
 	bestpickobj = nullptr;
 	objtogive = nullptr;
-	nextobjtosel = nullptr;
+	g_editorState.nextobjtosel = nullptr;
 	g_pathfinderObject = nullptr;
 	g_pfInfo = {};
 }
@@ -2280,7 +1660,7 @@ void CmdNewScene()
 #ifndef APPVEYOR
 int main(int argc, char* argv[])
 #else
-int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char *args, int winmode)
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char* args, int winmode)
 #endif
 {
 	//SetProcessDPIAware();
@@ -2375,13 +1755,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char *args, int winmode
 					bestpickdist = std::numeric_limits<float>::infinity();
 					IsRayIntersectingObject(raystart, raydir, g_scene.superroot, Matrix::getIdentity());
 					if (io.KeyAlt) {
-						if (bestpickobj && selobj)
-							selobj->matrix.setTranslationVector(bestpickintersectionpnt);
+						if (bestpickobj && g_editorState.selobj)
+							g_editorState.selobj->matrix.setTranslationVector(bestpickintersectionpnt);
 					}
 					else {
-						selobj = bestpickobj;
-						if (selobj && (io.MouseDoubleClicked[0] || io.MouseDoubleClicked[1]))
-							selobj = selobj->parent;
+						g_editorState.selobj = bestpickobj;
+						if (g_editorState.selobj && (io.MouseDoubleClicked[0] || io.MouseDoubleClicked[1]))
+							g_editorState.selobj = g_editorState.selobj->parent;
 					}
 					cursorpos = bestpickintersectionpnt;
 				}
@@ -2394,15 +1774,15 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char *args, int winmode
 			ImGui::NewFrame();
 			ImGui::DockSpaceOverViewport(nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
 
-			if (selobj) {
+			if (g_editorState.selobj) {
 				ImGuizmo::BeginFrame();
 				ImGuizmo::SetRect(0.0f, 0.0f, (float)screen_width, (float)screen_height);
 				Matrix parentMat = Matrix::getIdentity();
-				for (GameObject* par = selobj->parent; par; par = par->parent)
+				for (GameObject* par = g_editorState.selobj->parent; par; par = par->parent)
 					parentMat *= par->matrix;
-				Matrix globalMat = selobj->matrix * parentMat;
+				Matrix globalMat = g_editorState.selobj->matrix * parentMat;
 				if (ImGuizmo::Manipulate(lookat.v, persp.v, ImGuizmo::TRANSLATE | ImGuizmo::ROTATE, ImGuizmo::WORLD, globalMat.v))
-					selobj->matrix = globalMat * parentMat.getInverse4x3();
+					g_editorState.selobj->matrix = globalMat * parentMat.getInverse4x3();
 			}
 
 			IGMain();
@@ -2587,9 +1967,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char *args, int winmode
 				lastfpscheck = newtime;
 			}
 
-			if (deferredCommand) {
-				deferredCommand();
-				deferredCommand = nullptr;
+			if (g_editorState.deferredCommand) {
+				g_editorState.deferredCommand();
+				g_editorState.deferredCommand = nullptr;
 			}
 		}
 	}

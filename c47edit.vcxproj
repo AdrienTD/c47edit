@@ -121,6 +121,8 @@
     <ClCompile Include="chunk.cpp" />
     <ClCompile Include="classInfo.cpp" />
     <ClCompile Include="debug.cpp" />
+    <ClCompile Include="EditorUI\DBLListEditor.cpp" />
+    <ClCompile Include="EditorUI\EditorWidgets.cpp" />
     <ClCompile Include="gameobj.cpp" />
     <ClCompile Include="GuiUtils.cpp" />
     <ClCompile Include="imgui\imgui.cpp" />
@@ -150,6 +152,9 @@
     <ClInclude Include="classInfo.h" />
     <ClInclude Include="debug.h" />
     <ClInclude Include="DynArray.h" />
+    <ClInclude Include="EditorUI\DBLListEditor.h" />
+    <ClInclude Include="EditorUI\EditorState.h" />
+    <ClInclude Include="EditorUI\EditorWidgets.h" />
     <ClInclude Include="gameobj.h" />
     <ClInclude Include="global.h" />
     <ClInclude Include="GuiUtils.h" />
