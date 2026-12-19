@@ -221,9 +221,15 @@ void RenderPathfinderInfo(const EditorState& editor)
 		glEnd();
 
 		glColor3f(1.0f, 1.0f, 0.0f);
-		for (const Vector3& kong : room.kongs) {
-			DrawBox(kong - adjustVec, kong + adjustVec);
+        glBegin(GL_LINE_STRIP);
+		for (const auto& doorEdge : room.doorEdges) {
+            for (int i = 0; i < doorEdge.numPathPoints; ++i) {
+                Vector3 point = room.doorEdgePathPoints[doorEdge.firstPathPointIndex + i];
+                point.y += 222.0f;
+                glVertex3fv(&point.x);
+            }
 		}
+        glEnd();
 	}
 	glLoadIdentity();
 }

@@ -46,7 +46,7 @@ PfInfo PfInfo::fromBytes(const void* data)
 
         room.doorEdges.resize(room.doors.size() * (room.doors.size() - 1) / 2);
         for (auto& edge : room.doorEdges) {
-            reader.readTo(edge.unk1, edge.unk2, edge.unk3);
+            reader.readTo(edge.cost, edge.firstPathPointIndex, edge.numPathPoints);
         }
 
         for (auto& door : room.doors) {
@@ -54,9 +54,9 @@ PfInfo PfInfo::fromBytes(const void* data)
                 reader.readTo(x);
         }
 
-        room.kongs.resize(reader.readUint32());
-        for (auto& kong : room.kongs) {
-            reader.readTo(kong);
+        room.doorEdgePathPoints.resize(reader.readUint32());
+        for (auto& point : room.doorEdgePathPoints) {
+            reader.readTo(point);
         }
 
         uint32_t stringOffset = reader.readUint32();
@@ -139,7 +139,7 @@ std::vector<uint8_t> PfInfo::toBytes() const
         }
 
         for (auto& edge : room.doorEdges) {
-            writer.addValues(edge.unk1, edge.unk2, edge.unk3);
+            writer.addValues(edge.cost, edge.firstPathPointIndex, edge.numPathPoints);
         }
 
         for (auto& door : room.doors) {
@@ -147,9 +147,9 @@ std::vector<uint8_t> PfInfo::toBytes() const
                 writer.addValues(x);
         }
 
-        writer.addU32(room.kongs.size());
-        for (auto& kong : room.kongs) {
-            writer.addValues(kong);
+        writer.addU32(room.doorEdgePathPoints.size());
+        for (auto& point : room.doorEdgePathPoints) {
+            writer.addValues(point);
         }
 
         writer.addU32(roomNameOffsets[r]);

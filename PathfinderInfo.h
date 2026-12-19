@@ -45,9 +45,9 @@ struct PfDoor
 
 struct PfDoorsEdge
 {
-	float unk1;
-	int unk2;
-	int unk3;
+	float cost;
+	int firstPathPointIndex;
+	int numPathPoints;
 };
 
 struct PfRoom
@@ -62,7 +62,7 @@ struct PfRoom
 
 	std::vector<PfDoor> doors;
 	std::vector<PfDoorsEdge> doorEdges;
-	std::vector<Vector3> kongs;
+	std::vector<Vector3> doorEdgePathPoints;
 
 	std::string unkString;
 };
