@@ -123,6 +123,7 @@
     <ClCompile Include="debug.cpp" />
     <ClCompile Include="EditorUI\DBLListEditor.cpp" />
     <ClCompile Include="EditorUI\EditorWidgets.cpp" />
+    <ClCompile Include="EditorUI\PathfinderEditor.cpp" />
     <ClCompile Include="gameobj.cpp" />
     <ClCompile Include="GuiUtils.cpp" />
     <ClCompile Include="imgui\imgui.cpp" />
@@ -155,6 +156,7 @@
     <ClInclude Include="EditorUI\DBLListEditor.h" />
     <ClInclude Include="EditorUI\EditorState.h" />
     <ClInclude Include="EditorUI\EditorWidgets.h" />
+    <ClInclude Include="EditorUI\PathfinderEditor.h" />
     <ClInclude Include="gameobj.h" />
     <ClInclude Include="global.h" />
     <ClInclude Include="GuiUtils.h" />
