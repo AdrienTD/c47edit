@@ -21,6 +21,32 @@ static std::wstring filterCharToWcharConvert(const char* str) {
 	return std::wstring{ str, ptr + 1 }.append({ 0,0 });
 }
 
+static UINT MsgBoxIconToWin32Flags(GuiUtils::MsgBoxIcon icon) {
+	switch (icon) {
+	case GuiUtils::MsgBoxIcon::Information: return MB_ICONINFORMATION;
+	case GuiUtils::MsgBoxIcon::Warning: return MB_ICONWARNING;
+	case GuiUtils::MsgBoxIcon::Error: return MB_ICONERROR;
+	}
+	return 0;
+}
+
+void GuiUtils::MsgBox_Ok(std::string_view message, GuiUtils::MsgBoxIcon flags)
+{
+	std::string text(message);
+	MessageBoxA(hWindow, text.c_str(), "c47edit", MsgBoxIconToWin32Flags(flags));
+}
+
+GuiUtils::MsgBoxButton GuiUtils::MsgBox_YesNo(std::string_view message, GuiUtils::MsgBoxIcon flags)
+{
+	std::string text(message);
+	const int result = MessageBoxA(hWindow, text.c_str(), "c47edit", MB_YESNO | MsgBoxIconToWin32Flags(flags));
+	switch (result) {
+	case IDYES: return MsgBoxButton::Yes;
+	case IDNO: return MsgBoxButton::No;
+	}
+	return MsgBoxButton::Unknown;
+}
+
 std::filesystem::path GuiUtils::OpenDialogBox(const char* filter, const char* defExt, const char* title)
 {
 	wchar_t filepath[MAX_PATH + 1] = L"\0";

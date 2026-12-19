@@ -17,7 +17,6 @@
 #include <windows.h>
 #include <GL/gl.h>
 #include <GL/glu.h>
-extern HWND hWindow;
 
 // ----
 
@@ -539,10 +538,10 @@ void IGDBLList(EditorState& editor, DBLList& dbl, const std::vector<ClassInfo::O
 						dbl = std::move(temp);
 					}
 					catch (const ScriptParserError& error) {
-						MessageBoxA(hWindow, error.message.c_str(), "Script parser error", 16);
+						GuiUtils::MsgBox_Ok("Script parser error:\n" + error.message, GuiUtils::MsgBoxIcon::Error);
 					}
 					catch (const char* error) {
-						MessageBoxA(hWindow, error, "Script parser error", 16);
+						GuiUtils::MsgBox_Ok(std::string("Script parser error:\n") + error, GuiUtils::MsgBoxIcon::Error);
 					}
 				}
 

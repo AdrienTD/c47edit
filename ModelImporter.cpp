@@ -8,6 +8,7 @@
 #include "video.h"
 #include "ByteWriter.h"
 #include "chunk.h"
+#include "GuiUtils.h"
 
 #include <assimp/Importer.hpp>
 #include <assimp/Exporter.hpp>
@@ -15,10 +16,6 @@
 #include <assimp/postprocess.h>
 #include <assimp/Logger.hpp>
 #include <assimp/DefaultLogger.hpp>
-
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-extern HWND hWindow;
 
 #include <fmt/format.h>
 
@@ -59,7 +56,7 @@ std::optional<std::pair<Mesh, std::optional<Chunk>>> ImportWithAssimp(const std:
 	if (!ais) {
 		std::string msg = "Assimp Import Error:\n";
 		msg += importer.GetErrorString();
-		MessageBoxA(hWindow, msg.c_str(), "Import Error", 16);
+		GuiUtils::MsgBox_Ok(msg, GuiUtils::MsgBoxIcon::Error);
 		return {};
 	}
 
@@ -144,7 +141,7 @@ std::optional<std::pair<Mesh, std::optional<Chunk>>> ImportWithAssimp(const std:
 				"The imported model has {} vertices, which is more than the game's maximum limit of {} vertices.\n\n"
 				"Please reduce the vertex count of your model and try again.",
 				gmesh.getNumVertices(), maxNumVertices);
-			MessageBoxA(hWindow, msg.c_str(), "Import Error", 16);
+			GuiUtils::MsgBox_Ok(msg, GuiUtils::MsgBoxIcon::Error);
 			return std::nullopt;
 		}
 
@@ -196,11 +193,11 @@ std::optional<std::pair<Mesh, std::optional<Chunk>>> ImportWithAssimp(const std:
 
 		if (gmesh.ftxFaces.size() > maxNumFaces) {
 			std::string msg = fmt::format(
-				"The model has {} faces, which is greater than the game's limit of {} faces per mesh.\n\n"
+				"The imported model has {} faces, which is greater than the game's limit of {} faces per mesh.\n\n"
 				"Please reduce the number of faces and try again.",
 				gmesh.ftxFaces.size(), maxNumFaces
 			);
-			MessageBoxA(hWindow, msg.c_str(), "Import Error", 16);
+			GuiUtils::MsgBox_Ok(msg, GuiUtils::MsgBoxIcon::Error);
 			return std::nullopt;
 		}
 
@@ -286,13 +283,13 @@ std::optional<std::pair<Mesh, std::optional<Chunk>>> ImportWithAssimp(const std:
 		}
 		if (workVertices.size() / 3u > maxNumWorkVertices) {
 			std::string msg = fmt::format(
-				"The number of \"work\" vertices is more than the max limit of {2}.\n\n"
+				"The number of \"work\" vertices in the imported model is above the maximum limit.\n\n"
 				"Num model vertices: {0}\n"
 				"Num \"work\" vertices: {1}\n"
 				"Max \"work\" vertices: {2}\n\n"
 				"Please remove some vertices and/or reduce the bone weight count per vertex.",
 				numOriginalVertices, workVertices.size() / 3u, maxNumWorkVertices);
-			MessageBoxA(hWindow, msg.c_str(), "Import Error", 16);
+			GuiUtils::MsgBox_Ok(msg, GuiUtils::MsgBoxIcon::Error);
 			return std::nullopt;
 		}
 		assert(workVertices.size() == 3 * numWorkVertices);
@@ -684,6 +681,6 @@ void ExportWithAssimp(const Mesh& gmesh, const std::filesystem::path& filename, 
 	if (res != aiReturn_SUCCESS) {
 		std::string msg = "Assimp Export Error:\n";
 		msg += exporter.GetErrorString();
-		MessageBoxA(hWindow, msg.c_str(), "Export Error", 16);
+		GuiUtils::MsgBox_Ok(msg, GuiUtils::MsgBoxIcon::Error);
 	}
 }

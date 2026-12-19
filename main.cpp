@@ -466,7 +466,7 @@ void IGOTNode(GameObject* o)
 				catch (const std::exception& exc) {
 					std::string msg = "Failed to import subscene!\nReason: ";
 					msg += exc.what();
-					MessageBoxA(hWindow, msg.c_str(), "c47edit", 16);
+					GuiUtils::MsgBox_Ok(msg, GuiUtils::MsgBoxIcon::Error);
 				}
 			}
 		}
@@ -486,7 +486,7 @@ void IGOTNode(GameObject* o)
 				catch (const std::exception& exc) {
 					std::string msg = "Failed to extract subscene!\nReason: ";
 					msg += exc.what();
-					MessageBoxA(hWindow, msg.c_str(), "c47edit", 16);
+					GuiUtils::MsgBox_Ok(msg, GuiUtils::MsgBoxIcon::Error);
 				}
 			}
 		}
@@ -1651,7 +1651,7 @@ bool CmdOpenScene()
 
 void CmdNewScene()
 {
-	if (MessageBoxW(hWindow, L"Create a new empty scene?", L"c47edit", MB_ICONWARNING | MB_YESNO) == IDYES) {
+	if (GuiUtils::MsgBox_YesNo("Create a new empty scene?", GuiUtils::MsgBoxIcon::Warning) == GuiUtils::MsgBoxButton::Yes) {
 		UIClean();
 		g_scene.LoadEmpty();
 	}
@@ -1671,7 +1671,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char* args, int winmode
 	catch (const std::exception& ex) {
 		std::string err = "Failed to read the file classes.json.\n\nBe sure the file classes.json is present in the same folder that contains the c47edit executable.\n\nReason:\n";
 		err += ex.what();
-		MessageBoxA(nullptr, err.c_str(), "c47edit", 16);
+		GuiUtils::MsgBox_Ok(err, GuiUtils::MsgBoxIcon::Error);
 		exit(-2);
 	}
 
@@ -1869,9 +1869,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char* args, int winmode
 						ShellExecuteA(hWindow, nullptr, "https://github.com/AdrienTD/c47edit/wiki", nullptr, nullptr, SW_SHOWNORMAL);
 					}
 					if (ImGui::MenuItem("About...")) {
-						MessageBox(hWindow, "c47edit\nUnofficial scene editor for \"Hitman: Codename 47\"\n\n"
+						GuiUtils::MsgBox_Ok("c47edit\nUnofficial scene editor for \"Hitman: Codename 47\"\n\n"
 							"(C) 2018-2023 AdrienTD\nLicensed under the GPL 3.\nSee LICENSE file for details.\n"
-							"See https://github.com/AdrienTD/c47edit#libraries-used for copyright and licensing of 3rd-party libraries.", "c47edit", 0);
+							"See https://github.com/AdrienTD/c47edit#libraries-used for copyright and licensing of 3rd-party libraries.");
 					}
 					ImGui::EndMenu();
 				}
