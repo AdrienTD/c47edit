@@ -75,8 +75,7 @@ PfInfo PfInfo::fromBytes(const void* data)
 
     info.doorInstances.resize(reader.readUint32());
     for (auto& doorInst : info.doorInstances) {
-        for (auto& x : doorInst.roomIndices)
-            reader.readTo(x);
+        reader.readTo(doorInst.roomIndex1, doorInst.roomIndex2, doorInst.doorIndex1, doorInst.doorIndex2);
     }
 
     reader.readTo(info.lastValue);
@@ -166,8 +165,7 @@ std::vector<uint8_t> PfInfo::toBytes() const
 
     writer.addU32(doorInstances.size());
     for (auto& doorInst : doorInstances) {
-        for (auto& x : doorInst.roomIndices)
-            writer.addValue(x);
+        writer.addValues(doorInst.roomIndex1, doorInst.roomIndex2, doorInst.doorIndex1, doorInst.doorIndex2);
     }
 
     writer.addValue(lastValue);

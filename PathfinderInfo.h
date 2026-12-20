@@ -76,7 +76,10 @@ struct PfRoomInstance
 
 struct PfDoorInstance
 {
-	std::array<int, 4> roomIndices;
+	int roomIndex1 = -1;
+	int roomIndex2 = -1;
+	int doorIndex1 = -1;
+	int doorIndex2 = -1;
 };
 
 struct PfInfo
