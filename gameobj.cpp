@@ -1274,10 +1274,10 @@ std::string DBLList::save(SceneSaver& sceneSaver)
 	return str;
 }
 
-std::string GameObject::getPath() const
+std::string GameObject::getPath(const GameObject* root) const
 {
 	std::string str = name;
-	for (const GameObject* obj = parent; obj; obj = obj->parent)
+	for (const GameObject* obj = parent; obj && obj != root; obj = obj->parent)
 		str = obj->name + '\\' + std::move(str);
 	return str;
 }

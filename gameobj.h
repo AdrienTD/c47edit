@@ -180,7 +180,7 @@ struct GameObject
 	GameObject(const GameObject& other) = default;
 	~GameObject() = default;
 
-	std::string getPath() const;
+	std::string getPath(const GameObject* root = nullptr) const;
 	GameObject* findByPath(std::string_view path) const;
 	Matrix getGlobalTransform(GameObject* reference = nullptr) const;
 };

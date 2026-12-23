@@ -6,12 +6,716 @@
 
 #include "../imgui/imgui.h"
 
+#include <algorithm>
+#include <cmath>
+#include <map>
 #include <random>
+#include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <GL/gl.h>
 #include <GL/glu.h>
+
+struct Grid
+{
+	std::vector<bool> cells;
+	int lengthX;
+	int lengthY;
+	int lengthZ;
+
+	Grid(int lengthX, int lengthY, int lengthZ) :
+		cells(static_cast<uint64_t>(lengthX)* lengthY* lengthZ, false),
+		lengthX(lengthX), lengthY(lengthY), lengthZ(lengthZ)
+	{
+	}
+
+	bool get(int x, int y, int z) const {
+		assert(x >= 0 && y >= 0 && z >= 0 && x < lengthX && y < lengthY && z < lengthZ);
+		return cells[(y * lengthZ + z) * lengthX + x];
+	}
+	void set(int x, int y, int z, bool value) {
+		assert(x >= 0 && y >= 0 && z >= 0 && x < lengthX && y < lengthY && z < lengthZ);
+		cells[(y * lengthZ + z) * lengthX + x] = value;
+	}
+};
+
+// Tests whether a triangle intersects a unit cube
+// centered at 'center'.
+static bool AISlop_TriangleBoxOverlap(
+	Vector3 center,
+	Vector3 v0,
+	Vector3 v1,
+	Vector3 v2)
+{
+	constexpr float halfSize = 0.5f;
+
+	// Translate triangle relative to box center.
+	v0 = v0 - center;
+	v1 = v1 - center;
+	v2 = v2 - center;
+
+	Vector3 edges[3] = {
+		v1 - v0,
+		v2 - v1,
+		v0 - v2
+	};
+
+	// Test projection overlap along an arbitrary axis.
+	auto TestAxis = [&](Vector3 axis) -> bool
+		{
+			float p0 = v0.dot(axis);
+			float p1 = v1.dot(axis);
+			float p2 = v2.dot(axis);
+
+			float minP = std::min({ p0, p1, p2 });
+			float maxP = std::max({ p0, p1, p2 });
+
+			// Projection radius of the unit cube.
+			float r = halfSize * (
+				std::abs(axis.x) +
+				std::abs(axis.y) +
+				std::abs(axis.z));
+
+			return !(minP > r || maxP < -r);
+		};
+
+	// 1. Test the three box axes.
+	if (!TestAxis({ 1, 0, 0 })) return false;
+	if (!TestAxis({ 0, 1, 0 })) return false;
+	if (!TestAxis({ 0, 0, 1 })) return false;
+
+	// 2. Test the triangle's normal.
+	Vector3 normal = edges[0].cross(edges[1]);
+
+	if (!TestAxis(normal))
+		return false;
+
+	// 3. Test the 9 axes formed by crossing
+	//    triangle edges with box axes.
+	const Vector3 boxAxes[3] = {
+		{ 1, 0, 0 },
+		{ 0, 1, 0 },
+		{ 0, 0, 1 }
+	};
+
+	for (const Vector3& edge : edges)
+	{
+		for (const Vector3& boxAxis : boxAxes)
+		{
+			Vector3 axis = edge.cross(boxAxis);
+
+			if (!TestAxis(axis))
+				return false;
+		}
+	}
+
+	// No separating axis found.
+	return true;
+}
+
+void AISlop_VoxelizeTriangle(
+	Grid& grid,
+	Vector3 v0,
+	Vector3 v1,
+	Vector3 v2)
+{
+	// Calculate triangle AABB.
+	Vector3 minV = {
+		std::min({ v0.x, v1.x, v2.x }),
+		std::min({ v0.y, v1.y, v2.y }),
+		std::min({ v0.z, v1.z, v2.z })
+	};
+
+	Vector3 maxV = {
+		std::max({ v0.x, v1.x, v2.x }),
+		std::max({ v0.y, v1.y, v2.y }),
+		std::max({ v0.z, v1.z, v2.z })
+	};
+
+	// Reject triangles completely outside the grid.
+	if (maxV.x < 0 || minV.x > grid.lengthX ||
+		maxV.y < 0 || minV.y > grid.lengthY ||
+		maxV.z < 0 || minV.z > grid.lengthZ)
+		return;
+
+	// Calculate candidate voxel bounds.
+	// Include neighboring cells when the triangle
+	// lies exactly on a voxel boundary.
+	auto MinIndex = [](float v, int length) {
+		double clamped = std::clamp(
+			static_cast<double>(v), 0.0,
+			static_cast<double>(length));
+		return std::max(0, static_cast<int>(
+			std::ceil(clamped)) - 1);
+		};
+
+	auto MaxIndex = [](float v, int length) {
+		double clamped = std::clamp(
+			static_cast<double>(v), 0.0,
+			static_cast<double>(length));
+		return std::min(length - 1,
+			static_cast<int>(std::floor(clamped)));
+		};
+
+	int minX = MinIndex(minV.x, grid.lengthX);
+	int minY = MinIndex(minV.y, grid.lengthY);
+	int minZ = MinIndex(minV.z, grid.lengthZ);
+
+	int maxX = MaxIndex(maxV.x, grid.lengthX);
+	int maxY = MaxIndex(maxV.y, grid.lengthY);
+	int maxZ = MaxIndex(maxV.z, grid.lengthZ);
+
+	// Iterate over candidate voxels.
+	for (int z = minZ; z <= maxZ; ++z) {
+		for (int y = minY; y <= maxY; ++y) {
+			for (int x = minX; x <= maxX; ++x) {
+				Vector3 center = { x + 0.5f, y + 0.5f, z + 0.5f };
+				if (AISlop_TriangleBoxOverlap(center, v0, v1, v2)) {
+					grid.set(x, y, z, true);
+				}
+			}
+		}
+	}
+}
+
+void IterateMesh(GameObject* object, const std::function<void(const Mesh*, const Matrix&)>& callback, const Matrix& transform)
+{
+	if (object->mesh) {
+		callback(object->mesh.get(), transform);
+	}
+	for (GameObject* child : object->subobj) {
+		const Matrix childTransform = child->matrix * transform;
+		IterateMesh(child, callback, childTransform);
+	}
+}
+
+std::array<Vector3, 2> ComputeMeshBoundingBox(GameObject* object)
+{
+	constexpr float inf = std::numeric_limits<float>::infinity();
+	Vector3 minVec(inf, inf, inf);
+	Vector3 maxVec(-inf, -inf, -inf);
+	const auto callback = [&](const Mesh* mesh, const Matrix& transform) {
+		for (int i = 0; i < mesh->getNumVertices(); ++i) {
+			const Vector3 vertex(mesh->vertices[3 * i + 0], mesh->vertices[3 * i + 1], mesh->vertices[3 * i + 2]);
+			const Vector3 transformedVertex = vertex.transform(transform);
+			for (int c = 0; c < 3; ++c) {
+				minVec.coord[c] = std::min(minVec.coord[c], transformedVertex.coord[c]);
+				maxVec.coord[c] = std::max(maxVec.coord[c], transformedVertex.coord[c]);
+			}
+		}
+		};
+	IterateMesh(object, callback, Matrix::getIdentity());
+	return { minVec, maxVec };
+}
+
+void VoxelizeGameObject(GameObject* object, Grid& grid, const Vector3& origin, const Vector3& resolution) {
+	const auto tr = [&](const Vector3& vec, const Matrix& transform) {
+		return (vec.transform(transform) - origin) / resolution;
+		};
+	const auto isGround = [&](const Vector3& v0, const Vector3& v1, const Vector3& v2) {
+		printf("%f\n", (v1 - v0).cross(v2 - v0).normal().y);
+		return (v1 - v0).cross(v2 - v0).normal().y >= 0.3f;
+		};
+	const auto callback = [&](const Mesh* mesh, const Matrix& transform) {
+		for (int i = 0; i < mesh->getNumTris(); ++i) {
+			const int index0 = mesh->triindices[3 * i + 0] >> 1;
+			const int index1 = mesh->triindices[3 * i + 1] >> 1;
+			const int index2 = mesh->triindices[3 * i + 2] >> 1;
+			const Vector3 v0(mesh->vertices[3 * index0 + 0], mesh->vertices[3 * index0 + 1], mesh->vertices[3 * index0 + 2]);
+			const Vector3 v1(mesh->vertices[3 * index1 + 0], mesh->vertices[3 * index1 + 1], mesh->vertices[3 * index1 + 2]);
+			const Vector3 v2(mesh->vertices[3 * index2 + 0], mesh->vertices[3 * index2 + 1], mesh->vertices[3 * index2 + 2]);
+			if (isGround(v0, v1, v2)) {
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v1, transform), tr(v2, transform));
+			}
+		}
+		for (int i = 0; i < mesh->getNumQuads(); ++i) {
+			const int index0 = mesh->quadindices[4 * i + 0] >> 1;
+			const int index1 = mesh->quadindices[4 * i + 1] >> 1;
+			const int index2 = mesh->quadindices[4 * i + 2] >> 1;
+			const int index3 = mesh->quadindices[4 * i + 3] >> 1;
+			const Vector3 v0(mesh->vertices[3 * index0 + 0], mesh->vertices[3 * index0 + 1], mesh->vertices[3 * index0 + 2]);
+			const Vector3 v1(mesh->vertices[3 * index1 + 0], mesh->vertices[3 * index1 + 1], mesh->vertices[3 * index1 + 2]);
+			const Vector3 v2(mesh->vertices[3 * index2 + 0], mesh->vertices[3 * index2 + 1], mesh->vertices[3 * index2 + 2]);
+			const Vector3 v3(mesh->vertices[3 * index3 + 0], mesh->vertices[3 * index3 + 1], mesh->vertices[3 * index3 + 2]);
+			if (isGround(v0, v1, v2)) {
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v1, transform), tr(v2, transform));
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v2, transform), tr(v3, transform));
+			}
+		}
+		};
+	IterateMesh(object, callback, Matrix::getIdentity());
+}
+
+int CreateQuadNode(PfRoom& room, const Grid& grid, int layer, int startX, int startZ, int endX, int endZ, bool compareZ = false)
+{
+	bool allZeros = true;
+	bool allOnes = true;
+	for (int z = startZ; z < endZ; ++z) {
+		for (int x = startX; x < endX; ++x) {
+			const bool value = grid.get(x, layer, z);
+			allZeros = allZeros && !value;
+			allOnes = allOnes && value;
+		}
+	}
+
+	assert(!(allZeros && allOnes));
+
+	if (allZeros) {
+		// no node
+		return 0;
+	}
+
+	if (allOnes) {
+		// leaf
+		const int leafIndex = room.leafNodes.size();
+		auto& leaf = room.leafNodes.emplace_back();
+
+		const Vector3 vecMin(startX, layer, startZ);
+		const Vector3 vecMax(endX, layer, endZ);
+		const Vector3 center = vecMin + (vecMax - vecMin) * 0.5f;
+		leaf.centerX = center.x;
+		leaf.centerY = center.y;
+		leaf.centerZ = center.z;
+
+		return -leafIndex;
+	}
+
+	// reached only when numCells >= 2
+
+	if (compareZ && endZ - startZ == 1) {
+		compareZ = false;
+	}
+	else if (!compareZ && endX - startX == 1) {
+		compareZ = true;
+	}
+
+	const int nodeIndex = room.nodes.size();
+	room.nodes.emplace_back();
+	if (compareZ) {
+		const int centerZ = startZ + (endZ - startZ) / 2;
+		room.nodes[nodeIndex].comparison = 0;
+		room.nodes[nodeIndex].value = centerZ;
+		room.nodes[nodeIndex].leftNodeIndex = CreateQuadNode(room, grid, layer, startX, startZ, endX, centerZ, false);
+		room.nodes[nodeIndex].rightNodeIndex = CreateQuadNode(room, grid, layer, startX, centerZ, endX, endZ, false);
+	}
+	else {
+		const int centerX = startX + (endX - startX) / 2;
+		room.nodes[nodeIndex].comparison = 1;
+		room.nodes[nodeIndex].value = centerX;
+		room.nodes[nodeIndex].leftNodeIndex = CreateQuadNode(room, grid, layer, startX, startZ, centerX, endZ, true);
+		room.nodes[nodeIndex].rightNodeIndex = CreateQuadNode(room, grid, layer, centerX, startZ, endX, endZ, true);
+	}
+	return nodeIndex;
+}
+
+int CreateQuadNodeRoot(PfRoom& room, const Grid& grid, int layer, int gridLengthX, int gridLengthZ)
+{
+	int minX = std::numeric_limits<int>::max();
+	int minZ = std::numeric_limits<int>::max();
+	int maxX = std::numeric_limits<int>::lowest();
+	int maxZ = std::numeric_limits<int>::lowest();
+	for (int z = 0; z < gridLengthZ; ++z) {
+		for (int x = 0; x < gridLengthX; ++x) {
+			if (grid.get(x, layer, z)) {
+				minX = std::min(minX, x);
+				minZ = std::min(minZ, z);
+				maxX = std::max(maxX, x);
+				maxZ = std::max(maxZ, z);
+			}
+		}
+	}
+
+	if (minX == std::numeric_limits<int>::max()) {
+		return 0;
+	}
+
+	const int nodeIndex = room.nodes.size();
+	room.nodes.resize(room.nodes.size() + 4);
+
+	const int subNodeIndex = CreateQuadNode(room, grid, layer, minX, minZ, maxX + 1, maxZ + 1);
+
+	room.nodes[nodeIndex + 0].comparison = 1;
+	room.nodes[nodeIndex + 0].value = minX;
+	room.nodes[nodeIndex + 0].leftNodeIndex = 0;
+	room.nodes[nodeIndex + 0].rightNodeIndex = nodeIndex + 1;
+	room.nodes[nodeIndex + 1].comparison = 1;
+	room.nodes[nodeIndex + 1].value = maxX;
+	room.nodes[nodeIndex + 1].leftNodeIndex = nodeIndex + 2;
+	room.nodes[nodeIndex + 1].rightNodeIndex = 0;
+	room.nodes[nodeIndex + 2].comparison = 0;
+	room.nodes[nodeIndex + 2].value = minZ;
+	room.nodes[nodeIndex + 2].leftNodeIndex = 0;
+	room.nodes[nodeIndex + 2].rightNodeIndex = nodeIndex + 3;
+	room.nodes[nodeIndex + 3].comparison = 0;
+	room.nodes[nodeIndex + 3].value = maxZ;
+	room.nodes[nodeIndex + 3].leftNodeIndex = subNodeIndex;
+	room.nodes[nodeIndex + 3].rightNodeIndex = 0;
+
+	return nodeIndex;
+}
+
+void ConnectNeighbourNodes(PfRoom& pfRoom, int gridLengthX, int gridLengthZ)
+{
+	const int numLeaves = pfRoom.leafNodes.size();
+
+	struct LeafExtraInfo {
+		int layer, startX, startZ, endX, endZ;
+	};
+	std::vector<LeafExtraInfo> leafExtraInfos(numLeaves);
+
+	auto collectExtra = [&](int nodeIndex, int layer, int startX, int startZ, int endX, int endZ, const auto& rec) -> void {
+		if (nodeIndex < 0) {
+			auto& extra = leafExtraInfos[-nodeIndex];
+			extra.layer = layer;
+			extra.startX = startX;
+			extra.startZ = startZ;
+			extra.endX = endX;
+			extra.endZ = endZ;
+		}
+		else if (nodeIndex > 0) {
+			const auto& node = pfRoom.nodes[nodeIndex];
+			const auto cmp = node.comparison;
+			if (cmp == 0 || cmp == 2 || cmp == 5 || cmp == 7) {
+				rec(node.leftNodeIndex, layer, startX, startZ, endX, node.value, rec);
+				rec(node.rightNodeIndex, layer, startX, node.value, endX, endZ, rec);
+			}
+			else {
+				rec(node.leftNodeIndex, layer, startX, startZ, node.value, endZ, rec);
+				rec(node.rightNodeIndex, layer, node.value, startZ, endX, endZ, rec);
+			}
+		}
+		};
+	for (int y = 0; y < pfRoom.layers.size(); ++y) {
+		const auto& layer = pfRoom.layers[y];
+		if (layer.startNodeIndex != 0) {
+			collectExtra(layer.startNodeIndex, y, 0, 0, gridLengthX, gridLengthZ, collectExtra);
+		}
+	}
+
+	std::multimap<int, int> edges;
+	for (int i = 2; i < numLeaves; ++i) {
+		const auto& extra1 = leafExtraInfos[i];
+		for (int j = i + 1; j < numLeaves; ++j) {
+			const auto& extra2 = leafExtraInfos[j];
+			const bool touchByX = extra1.startX <= extra2.endX && extra1.endX >= extra2.startX;
+			const bool touchByY = std::abs(extra1.layer - extra2.layer) <= 1;
+			const bool touchByZ = extra1.startZ <= extra2.endZ && extra1.endZ >= extra2.startZ;
+			if (touchByX && touchByY && touchByZ) {
+				edges.insert({ i, j });
+				edges.insert({ j, i });
+			}
+		}
+	}
+
+	for (int i = 0; i < numLeaves; ++i) {
+		auto& leaf = pfRoom.leafNodes[i];
+		leaf.firstEdgeIndex = pfRoom.leafEdges.size();
+		leaf.edgeCount = 0;
+
+		const auto [firstEdgeIt, lastEdgeIt] = edges.equal_range(i);
+		for (auto it = firstEdgeIt; it != lastEdgeIt; ++it) {
+			auto& edge = pfRoom.leafEdges.emplace_back();
+			edge.neighborLeafNodeIndex = it->second;
+			leaf.edgeCount += 1;
+
+			const float dx = pfRoom.leafNodes[it->second].centerX - leaf.centerX;
+			const float dy = pfRoom.leafNodes[it->second].centerY - leaf.centerY;
+			const float dz = pfRoom.leafNodes[it->second].centerZ - leaf.centerZ;
+			edge.cost = std::sqrt(dx * dx + dy * dy + dz * dz);
+			assert(edge.cost >= 1.0f);
+		}
+	}
+}
+
+void GeneratePFRoom(PfInfo& pfInfo, GameObject* room)
+{
+	const int roomIndex = pfInfo.rooms.size();
+	const int roomInstanceIndex = pfInfo.roomInstances.size();
+
+	auto& pfRoomInst = pfInfo.roomInstances.emplace_back();
+	pfRoomInst.roomIndex = roomIndex;
+	pfRoomInst.name = room->getPath(g_scene.rootobj);
+
+	const Vector3 resolution(50.0f, 50.0f, 50.0f);
+	auto [minVec, maxVec] = ComputeMeshBoundingBox(room);
+	minVec.y -= resolution.y * 2.5f; // add 2 bottom layers for "null" layers
+	maxVec.y += resolution.y * 0.5f;
+	const Vector3 meshLength = maxVec - minVec;
+	const int gridLengthX = static_cast<int>(std::ceil(meshLength.x / resolution.x));
+	const int gridLengthY = static_cast<int>(std::ceil(meshLength.y / resolution.y));
+	const int gridLengthZ = static_cast<int>(std::ceil(meshLength.z / resolution.z));
+
+	Grid grid(gridLengthX, gridLengthY+2, gridLengthZ);
+	VoxelizeGameObject(room, grid, minVec, resolution);
+
+	auto& pfRoom = pfInfo.rooms.emplace_back();
+	pfRoom.minCoords = minVec;
+	pfRoom.maxCoords = minVec + resolution * Vector3(gridLengthX, gridLengthY, gridLengthZ);
+	pfRoom.resolution = resolution;
+	pfRoom.unkString = "huh";
+
+	pfRoom.nodes.resize(2);
+	pfRoom.leafNodes.resize(2);
+
+	pfRoom.layers.resize(gridLengthY);
+	for (int y = 0; y < gridLengthY; ++y) {
+		pfRoom.layers[y].startNodeIndex = CreateQuadNodeRoot(pfRoom, grid, y, gridLengthX, gridLengthZ);
+	}
+
+	ConnectNeighbourNodes(pfRoom, gridLengthX, gridLengthZ);
+}
+
+void AISlop_DisplayPfInfo(const PfInfo& info)
+{
+	// Display a Vector3 on one line.
+	auto showVec3 = [](const char* name, const Vector3& v)
+		{
+			ImGui::Text("%s: (%.6f, %.6f, %.6f)", name, v.x, v.y, v.z);
+		};
+
+	// Rooms
+	if (ImGui::TreeNode("Rooms", "Rooms (%zu)", info.rooms.size()))
+	{
+		for (size_t i = 0; i < info.rooms.size(); ++i)
+		{
+			const PfRoom& room = info.rooms[i];
+
+			ImGui::PushID(static_cast<int>(i));
+
+			if (ImGui::TreeNode(&room, "Room %zu", i))
+			{
+				showVec3("minCoords", room.minCoords);
+				showVec3("maxCoords", room.maxCoords);
+				showVec3("resolution", room.resolution);
+
+				ImGui::Text("unkString: %s", room.unkString.c_str());
+
+				// Leaf nodes
+				if (ImGui::TreeNode("Leaf Nodes", "Leaf Nodes (%zu)", room.leafNodes.size()))
+				{
+					for (size_t j = 0; j < room.leafNodes.size(); ++j)
+					{
+						const PfLeafNode& node = room.leafNodes[j];
+
+						ImGui::PushID(static_cast<int>(j));
+
+						if (ImGui::TreeNode(&node, "Leaf Node %zu", j))
+						{
+							ImGui::Text("edgeCount: %d", node.edgeCount);
+							ImGui::Text("firstEdgeIndex: %d", node.firstEdgeIndex);
+							ImGui::Text("centerX: %.6f", node.centerX);
+							ImGui::Text("centerZ: %.6f", node.centerZ);
+							ImGui::Text("centerY: %.6f", node.centerY);
+							ImGui::Text("unk6: %d", node.unk6);
+
+							ImGui::TreePop();
+						}
+
+						ImGui::PopID();
+					}
+
+					ImGui::TreePop();
+				}
+
+				// Nodes
+				if (ImGui::TreeNode("Nodes", "Nodes (%zu)", room.nodes.size()))
+				{
+					for (size_t j = 0; j < room.nodes.size(); ++j)
+					{
+						const PfNode& node = room.nodes[j];
+
+						ImGui::PushID(static_cast<int>(j));
+
+						if (ImGui::TreeNode(&node, "Node %zu", j))
+						{
+							ImGui::Text("value: %u", (unsigned)node.value);
+							ImGui::Text("comparison: %u", (unsigned)node.comparison);
+							ImGui::Text("leftNodeIndex: %d", node.leftNodeIndex);
+							ImGui::Text("rightNodeIndex: %d", node.rightNodeIndex);
+
+							ImGui::TreePop();
+						}
+
+						ImGui::PopID();
+					}
+
+					ImGui::TreePop();
+				}
+
+				// Layers
+				if (ImGui::TreeNode("Layers", "Layers (%zu)", room.layers.size()))
+				{
+					for (size_t j = 0; j < room.layers.size(); ++j)
+					{
+						const PfLayer& layer = room.layers[j];
+
+						ImGui::Text("[%zu] startNodeIndex: %d",
+							j, layer.startNodeIndex);
+					}
+
+					ImGui::TreePop();
+				}
+
+				// Leaf edges
+				if (ImGui::TreeNode("Leaf Edges", "Leaf Edges (%zu)", room.leafEdges.size()))
+				{
+					for (size_t j = 0; j < room.leafEdges.size(); ++j)
+					{
+						const PfLeafEdge& edge = room.leafEdges[j];
+
+						ImGui::PushID(static_cast<int>(j));
+
+						if (ImGui::TreeNode(&edge, "Leaf Edge %zu", j))
+						{
+							ImGui::Text("neighborLeafNodeIndex: %d",
+								edge.neighborLeafNodeIndex);
+							ImGui::Text("cost: %.6f", edge.cost);
+
+							ImGui::TreePop();
+						}
+
+						ImGui::PopID();
+					}
+
+					ImGui::TreePop();
+				}
+
+				// Doors
+				if (ImGui::TreeNode("Doors", "Doors (%zu)", room.doors.size()))
+				{
+					for (size_t j = 0; j < room.doors.size(); ++j)
+					{
+						const PfDoor& door = room.doors[j];
+
+						ImGui::PushID(static_cast<int>(j));
+
+						if (ImGui::TreeNode(&door, "Door %zu", j))
+						{
+							showVec3("position", door.position);
+							ImGui::Text("unk: %.6f", door.unk);
+
+							if (ImGui::TreeNode("addData"))
+							{
+								for (size_t k = 0; k < door.addData.size(); ++k)
+								{
+									ImGui::Text("[%zu]: %u (0x%02X)",
+										k,
+										(unsigned)door.addData[k],
+										(unsigned)door.addData[k]);
+								}
+
+								ImGui::TreePop();
+							}
+
+							ImGui::TreePop();
+						}
+
+						ImGui::PopID();
+					}
+
+					ImGui::TreePop();
+				}
+
+				// Door edges
+				if (ImGui::TreeNode("Door Edges", "Door Edges (%zu)", room.doorEdges.size()))
+				{
+					for (size_t j = 0; j < room.doorEdges.size(); ++j)
+					{
+						const PfDoorsEdge& edge = room.doorEdges[j];
+
+						ImGui::PushID(static_cast<int>(j));
+
+						if (ImGui::TreeNode(&edge, "Door Edge %zu", j))
+						{
+							ImGui::Text("cost: %.6f", edge.cost);
+							ImGui::Text("firstPathPointIndex: %d", edge.firstPathPointIndex);
+							ImGui::Text("numPathPoints: %d", edge.numPathPoints);
+
+							ImGui::TreePop();
+						}
+
+						ImGui::PopID();
+					}
+
+					ImGui::TreePop();
+				}
+
+				// Kongs
+				if (ImGui::TreeNode("Door Edge Path Points", "Door Edge Path Points (%zu)", room.doorEdgePathPoints.size()))
+				{
+					for (size_t j = 0; j < room.doorEdgePathPoints.size(); ++j)
+					{
+						const auto& point = room.doorEdgePathPoints[j];
+						ImGui::Text("Point %3zu: (%.6f, %.6f, %.6f)", j, point.x, point.y, point.z);
+					}
+
+					ImGui::TreePop();
+				}
+
+				ImGui::TreePop();
+			}
+
+			ImGui::PopID();
+		}
+
+		ImGui::TreePop();
+	}
+
+	// Room instances
+	if (ImGui::TreeNode("Room Instances", "Room Instances (%zu)", info.roomInstances.size()))
+	{
+		for (size_t i = 0; i < info.roomInstances.size(); ++i)
+		{
+			const PfRoomInstance& instance = info.roomInstances[i];
+
+			ImGui::PushID(static_cast<int>(i));
+
+			if (ImGui::TreeNode(&instance, "Room Instance %zu", i))
+			{
+				ImGui::Text("name: %s", instance.name.c_str());
+				ImGui::Text("roomIndex: %d", instance.roomIndex);
+
+				if (ImGui::TreeNode("Door Instance Indices", "Door Instance Indices (%zu)",
+					instance.doorInstanceIndices.size()))
+				{
+					for (size_t j = 0; j < instance.doorInstanceIndices.size(); ++j)
+					{
+						ImGui::Text("[%zu]: %d",
+							j, instance.doorInstanceIndices[j]);
+					}
+
+					ImGui::TreePop();
+				}
+
+				ImGui::TreePop();
+			}
+
+			ImGui::PopID();
+		}
+
+		ImGui::TreePop();
+	}
+
+	// Door instances
+	if (ImGui::TreeNode("Door Instances", "Door Instances (%zu)", info.doorInstances.size()))
+	{
+		for (size_t i = 0; i < info.doorInstances.size(); ++i)
+		{
+			const PfDoorInstance& instance = info.doorInstances[i];
+
+			ImGui::Text("Door Instance %zu (%3i,%3i) <-> (%3i,%3i)",
+				i, instance.roomIndex1, instance.doorIndex1, instance.roomIndex2, instance.doorIndex2);
+		}
+
+		ImGui::TreePop();
+	}
+
+	// Final value
+	ImGui::Text("lastValue: %u (0x%08X)",
+		(unsigned)info.lastValue,
+		(unsigned)info.lastValue);
+}
 
 void IGPathfinderInfo(EditorState& editor)
 {
@@ -38,26 +742,31 @@ void IGPathfinderInfo(EditorState& editor)
 		if (ImGui::Button("Update")) {
 			pathfinderObject->dbl.entries.at(14).value = editor.pfInfo.toBytes();
 		}
-		ImGui::Text("Num rooms: %zu", editor.pfInfo.rooms.size());
-		ImGui::Text("Num room instances: %zu", editor.pfInfo.roomInstances.size());
-		ImGui::Text("Num door instances: %zu", editor.pfInfo.doorInstances.size());
-		ImGui::Text("Last value: %u", editor.pfInfo.lastValue);
-		ImGui::Separator();
-		for (size_t i = 0; i < editor.pfInfo.roomInstances.size(); ++i) {
-			auto& roomInst = editor.pfInfo.roomInstances[i];
-			auto& room = editor.pfInfo.rooms.at(roomInst.roomIndex);
-			if (ImGui::TreeNode((void*)i, "%s", roomInst.name.c_str())) {
-				IGStdStringInput("Name", roomInst.name);
-				Vector3 oldCoords = room.minCoords;
-				if (ImGui::DragFloat3("minCoords", &room.minCoords.x)) {
-					room.maxCoords += room.minCoords - oldCoords;
-				}
-				ImGui::TreePop();
-			}
+		//ImGui::Text("Num rooms: %zu", editor.pfInfo.rooms.size());
+		//ImGui::Text("Num room instances: %zu", editor.pfInfo.roomInstances.size());
+		//ImGui::Text("Num door instances: %zu", editor.pfInfo.doorInstances.size());
+		//ImGui::Text("Last value: %u", editor.pfInfo.lastValue);
+		//ImGui::Separator();
+		//for (size_t i = 0; i < editor.pfInfo.roomInstances.size(); ++i) {
+		//	auto& roomInst = editor.pfInfo.roomInstances[i];
+		//	auto& room = editor.pfInfo.rooms.at(roomInst.roomIndex);
+		//	if (ImGui::TreeNode((void*)i, "%s", roomInst.name.c_str())) {
+		//		IGStdStringInput("Name", roomInst.name);
+		//		Vector3 oldCoords = room.minCoords;
+		//		if (ImGui::DragFloat3("minCoords", &room.minCoords.x)) {
+		//			room.maxCoords += room.minCoords - oldCoords;
+		//		}
+		//		ImGui::TreePop();
+		//	}
+		//}
+		AISlop_DisplayPfInfo(editor.pfInfo);
+		const int selectedObjType = editor.selobj ? editor.selobj->type : -1;
+		ImGui::BeginDisabled(selectedObjType != 1 && selectedObjType != 33);
+		if (ImGui::Button("New PF Room from selected room object")) {
+			//ImGui::OpenPopup("NewPfRoom");
+			GeneratePFRoom(editor.pfInfo, editor.selobj);
 		}
-		if (ImGui::Button("New")) {
-			ImGui::OpenPopup("NewPfRoom");
-		}
+		ImGui::EndDisabled();
 		if (ImGui::BeginPopup("NewPfRoom")) {
 			static Vector3 newResolution = Vector3(25.0f, 25.0f, 25.0f);
 			static std::array<int, 3> newBlockSize = { 100, 100, 100 };
@@ -221,15 +930,15 @@ void RenderPathfinderInfo(const EditorState& editor)
 		glEnd();
 
 		glColor3f(1.0f, 1.0f, 0.0f);
-        glBegin(GL_LINE_STRIP);
 		for (const auto& doorEdge : room.doorEdges) {
-            for (int i = 0; i < doorEdge.numPathPoints; ++i) {
-                Vector3 point = room.doorEdgePathPoints[doorEdge.firstPathPointIndex + i];
-                point.y += 222.0f;
-                glVertex3fv(&point.x);
-            }
+			glBegin(GL_LINE_STRIP);
+			for (int i = 0; i < doorEdge.numPathPoints; ++i) {
+				Vector3 point = room.doorEdgePathPoints[doorEdge.firstPathPointIndex + i];
+				point.y += 222.0f;
+				glVertex3fv(&point.x);
+			}
+			glEnd();
 		}
-        glEnd();
 	}
 	glLoadIdentity();
 }
