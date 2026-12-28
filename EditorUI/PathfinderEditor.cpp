@@ -432,6 +432,8 @@ void ConnectNeighbourNodes(PfRoom& pfRoom, int gridLengthX, int gridLengthZ)
 		}
 	}
 
+	pfRoom.leafEdges.clear();
+
 	for (int i = 0; i < numLeaves; ++i) {
 		auto& leaf = pfRoom.leafNodes[i];
 		leaf.firstEdgeIndex = pfRoom.leafEdges.size();
@@ -454,12 +456,27 @@ void ConnectNeighbourNodes(PfRoom& pfRoom, int gridLengthX, int gridLengthZ)
 
 void GeneratePFRoom(PfInfo& pfInfo, GameObject* room)
 {
-	const int roomIndex = pfInfo.rooms.size();
-	const int roomInstanceIndex = pfInfo.roomInstances.size();
+	const std::string roomName = room->getPath(g_scene.rootobj);
 
-	auto& pfRoomInst = pfInfo.roomInstances.emplace_back();
+	int roomIndex = -1;
+	int roomInstanceIndex = -1;
+	const auto it = std::find_if(pfInfo.roomInstances.begin(), pfInfo.roomInstances.end(),
+		[&roomName](const PfRoomInstance& inst) {return inst.name == roomName; });
+	if (it != pfInfo.roomInstances.end()) {
+		roomInstanceIndex = it - pfInfo.roomInstances.begin();
+		roomIndex = it->roomIndex;
+	}
+	else {
+		roomIndex = pfInfo.rooms.size();
+		roomInstanceIndex = pfInfo.roomInstances.size();
+		pfInfo.roomInstances.emplace_back();
+		pfInfo.rooms.emplace_back();
+	}
+
+	auto& pfRoomInst = pfInfo.roomInstances[roomInstanceIndex];
+	pfRoomInst = {};
 	pfRoomInst.roomIndex = roomIndex;
-	pfRoomInst.name = room->getPath(g_scene.rootobj);
+	pfRoomInst.name = roomName;
 
 	const Vector3 resolution(50.0f, 50.0f, 50.0f);
 	auto [minVec, maxVec] = ComputeMeshBoundingBox(room);
@@ -473,11 +490,12 @@ void GeneratePFRoom(PfInfo& pfInfo, GameObject* room)
 	Grid grid(gridLengthX, gridLengthY+2, gridLengthZ);
 	VoxelizeGameObject(room, grid, minVec, resolution);
 
-	auto& pfRoom = pfInfo.rooms.emplace_back();
+	auto& pfRoom = pfInfo.rooms[roomIndex];
+	pfRoom = {};
 	pfRoom.minCoords = minVec;
 	pfRoom.maxCoords = minVec + resolution * Vector3(gridLengthX, gridLengthY, gridLengthZ);
 	pfRoom.resolution = resolution;
-	pfRoom.unkString = "huh";
+	pfRoom.unkString = roomName;
 
 	pfRoom.nodes.resize(2);
 	pfRoom.leafNodes.resize(2);
