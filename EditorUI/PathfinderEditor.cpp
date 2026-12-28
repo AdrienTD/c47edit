@@ -19,24 +19,31 @@
 
 struct Grid
 {
+	static const int bitsPerCell = 2;
+	
 	std::vector<bool> cells;
 	int lengthX;
 	int lengthY;
 	int lengthZ;
 
 	Grid(int lengthX, int lengthY, int lengthZ) :
-		cells(static_cast<uint64_t>(lengthX)* lengthY* lengthZ, false),
+		cells(static_cast<size_t>(lengthX) * lengthY * lengthZ * bitsPerCell, false),
 		lengthX(lengthX), lengthY(lengthY), lengthZ(lengthZ)
 	{
 	}
 
-	bool get(int x, int y, int z) const {
+	bool get(int x, int y, int z, int bitIndex) const {
 		assert(x >= 0 && y >= 0 && z >= 0 && x < lengthX && y < lengthY && z < lengthZ);
-		return cells[(y * lengthZ + z) * lengthX + x];
+		return cells[pos(x, y, z, bitIndex)];
 	}
-	void set(int x, int y, int z, bool value) {
+	void set(int x, int y, int z, int bitIndex, bool value) {
 		assert(x >= 0 && y >= 0 && z >= 0 && x < lengthX && y < lengthY && z < lengthZ);
-		cells[(y * lengthZ + z) * lengthX + x] = value;
+		cells[pos(x, y, z, bitIndex)] = value;
+	}
+
+private:
+	size_t pos(int x, int y, int z, int bitIndex) const {
+		return ((static_cast<size_t>(y) * lengthZ + z) * lengthX + x) * bitsPerCell + bitIndex;
 	}
 };
 
@@ -114,11 +121,7 @@ static bool AISlop_TriangleBoxOverlap(
 	return true;
 }
 
-void AISlop_VoxelizeTriangle(
-	Grid& grid,
-	Vector3 v0,
-	Vector3 v1,
-	Vector3 v2)
+void AISlop_VoxelizeTriangle(Grid& grid, Vector3 v0, Vector3 v1, Vector3 v2, bool bitIndex)
 {
 	// Calculate triangle AABB.
 	Vector3 minV = {
@@ -172,7 +175,7 @@ void AISlop_VoxelizeTriangle(
 			for (int x = minX; x <= maxX; ++x) {
 				Vector3 center = { x + 0.5f, y + 0.5f, z + 0.5f };
 				if (AISlop_TriangleBoxOverlap(center, v0, v1, v2)) {
-					grid.set(x, y, z, true);
+					grid.set(x, y, z, bitIndex, true);
 				}
 			}
 		}
@@ -210,12 +213,19 @@ std::array<Vector3, 2> ComputeMeshBoundingBox(GameObject* object)
 }
 
 void VoxelizeGameObject(GameObject* object, Grid& grid, const Vector3& origin, const Vector3& resolution) {
+	enum SurfaceType {
+		Floor,
+		Wall,
+		Ceiling
+	};
 	const auto tr = [&](const Vector3& vec, const Matrix& transform) {
 		return (vec.transform(transform) - origin) / resolution;
 		};
-	const auto isGround = [&](const Vector3& v0, const Vector3& v1, const Vector3& v2) {
-		printf("%f\n", (v1 - v0).cross(v2 - v0).normal().y);
-		return (v1 - v0).cross(v2 - v0).normal().y >= 0.3f;
+	const auto surfaceType = [&](const Vector3& v0, const Vector3& v1, const Vector3& v2) {
+		const float dy = (v2 - v0).cross(v1 - v0).normal().y;
+		if (dy >= 0.3f) return Floor;
+		if (dy > -0.3f) return Wall;
+		return Ceiling;
 		};
 	const auto callback = [&](const Mesh* mesh, const Matrix& transform) {
 		for (int i = 0; i < mesh->getNumTris(); ++i) {
@@ -225,9 +235,13 @@ void VoxelizeGameObject(GameObject* object, Grid& grid, const Vector3& origin, c
 			const Vector3 v0(mesh->vertices[3 * index0 + 0], mesh->vertices[3 * index0 + 1], mesh->vertices[3 * index0 + 2]);
 			const Vector3 v1(mesh->vertices[3 * index1 + 0], mesh->vertices[3 * index1 + 1], mesh->vertices[3 * index1 + 2]);
 			const Vector3 v2(mesh->vertices[3 * index2 + 0], mesh->vertices[3 * index2 + 1], mesh->vertices[3 * index2 + 2]);
-			if (isGround(v0, v1, v2)) {
-				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v1, transform), tr(v2, transform));
+			const SurfaceType type = surfaceType(v0, v1, v2);
+			if (type == Floor) {
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v1, transform), tr(v2, transform), 0);
 			}
+			else if (type == Wall) {
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v1, transform), tr(v2, transform), 1);
+		}
 		}
 		for (int i = 0; i < mesh->getNumQuads(); ++i) {
 			const int index0 = mesh->quadindices[4 * i + 0] >> 1;
@@ -238,13 +252,23 @@ void VoxelizeGameObject(GameObject* object, Grid& grid, const Vector3& origin, c
 			const Vector3 v1(mesh->vertices[3 * index1 + 0], mesh->vertices[3 * index1 + 1], mesh->vertices[3 * index1 + 2]);
 			const Vector3 v2(mesh->vertices[3 * index2 + 0], mesh->vertices[3 * index2 + 1], mesh->vertices[3 * index2 + 2]);
 			const Vector3 v3(mesh->vertices[3 * index3 + 0], mesh->vertices[3 * index3 + 1], mesh->vertices[3 * index3 + 2]);
-			if (isGround(v0, v1, v2)) {
-				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v1, transform), tr(v2, transform));
-				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v2, transform), tr(v3, transform));
+			const SurfaceType type = surfaceType(v0, v1, v2); 
+			if (type == Floor) {
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v1, transform), tr(v2, transform), 0);
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v2, transform), tr(v3, transform), 0);
 			}
+			else if (type == Wall) {
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v1, transform), tr(v2, transform), 1);
+				AISlop_VoxelizeTriangle(grid, tr(v0, transform), tr(v2, transform), tr(v3, transform), 1);
+		}
 		}
 		};
 	IterateMesh(object, callback, Matrix::getIdentity());
+}
+
+bool cellValid(const Grid& grid, int x, int y, int z)
+{
+	return grid.get(x, y, z, 0) && !grid.get(x, y, z, 1);
 }
 
 int CreateQuadNode(PfRoom& room, const Grid& grid, int layer, int startX, int startZ, int endX, int endZ, bool compareZ = false)
@@ -253,7 +277,7 @@ int CreateQuadNode(PfRoom& room, const Grid& grid, int layer, int startX, int st
 	bool allOnes = true;
 	for (int z = startZ; z < endZ; ++z) {
 		for (int x = startX; x < endX; ++x) {
-			const bool value = grid.get(x, layer, z);
+			const bool value = cellValid(grid, x, layer, z);
 			allZeros = allZeros && !value;
 			allOnes = allOnes && value;
 		}
@@ -317,7 +341,7 @@ int CreateQuadNodeRoot(PfRoom& room, const Grid& grid, int layer, int gridLength
 	int maxZ = std::numeric_limits<int>::lowest();
 	for (int z = 0; z < gridLengthZ; ++z) {
 		for (int x = 0; x < gridLengthX; ++x) {
-			if (grid.get(x, layer, z)) {
+			if (cellValid(grid, x, layer, z)) {
 				minX = std::min(minX, x);
 				minZ = std::min(minZ, z);
 				maxX = std::max(maxX, x);
