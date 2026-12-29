@@ -552,6 +552,17 @@ void IGDBLList(EditorState& editor, DBLList& dbl, const std::vector<ClassInfo::O
 				scriptBody = ClassInfo::ProcessClassMemberListString(memberListString);
 				ClassInfo::AddDBLMemberInfo(oScriptBody, scriptBody);
 			}
+			else {
+				if (ImGui::Button("Add script")) {
+					dbl.entries.resize(3);
+					dbl.entries[0].type = DBLEntry::EType::STRING;
+					dbl.entries[0].value.emplace<std::string>();
+					dbl.entries[1].type = DBLEntry::EType::STRING;
+					dbl.entries[1].value.emplace<std::string>();
+					dbl.entries[2].type = DBLEntry::EType::TERMINATOR;
+					dbl.entries[2].value.emplace<std::monostate>();
+				}
+			}
 
 			ImGui::Indent();
 			IGDBLList(editor, dbl, oScriptBody);
