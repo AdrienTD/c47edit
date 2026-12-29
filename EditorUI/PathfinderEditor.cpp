@@ -422,14 +422,20 @@ void ConnectNeighbourNodes(PfRoom& pfRoom, int gridLengthX, int gridLengthZ)
 		const auto& extra1 = leafExtraInfos[i];
 		for (int j = i + 1; j < numLeaves; ++j) {
 			const auto& extra2 = leafExtraInfos[j];
-			const bool touchByX = extra1.startX <= extra2.endX && extra1.endX >= extra2.startX;
-			const bool touchByY = std::abs(extra1.layer - extra2.layer) <= 1;
-			const bool touchByZ = extra1.startZ <= extra2.endZ && extra1.endZ >= extra2.startZ;
-			if (touchByX && touchByY && touchByZ) {
+			const bool intersectX = extra1.startX <= extra2.endX && extra1.endX >= extra2.startX;
+			const bool intersectY = std::abs(extra1.layer - extra2.layer) <= 1;
+			const bool intersectZ = extra1.startZ <= extra2.endZ && extra1.endZ >= extra2.startZ;
+			if (intersectX && intersectY && intersectZ) {
+				int edgesTouched = 0;
+				if (extra1.startX == extra2.endX || extra1.endX == extra2.startX) edgesTouched += 1;
+				//if (std::abs(extra1.layer - extra2.layer) == 1) edgesTouched += 1;
+				if (extra1.startZ == extra2.endZ || extra1.endZ == extra2.startZ) edgesTouched += 1;
+				if (edgesTouched == 1) {
 				edges.insert({ i, j });
 				edges.insert({ j, i });
 			}
 		}
+	}
 	}
 
 	pfRoom.leafEdges.clear();
