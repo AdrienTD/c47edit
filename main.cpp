@@ -272,18 +272,28 @@ void CopyObjectToAnotherScene(Scene& srcScene, Scene& destScene, GameObject* ogO
 						else {
 							destScene.numTextures += 1;
 							auto [ogPal, ogDxt] = FindTextureChunk(srcScene, ogTexId);
-							if (ogDxt) {
-								auto& texCopyPal = destScene.palPack.subchunks.emplace_back(*ogPal);
-								auto& texCopyDxt = destScene.dxtPack.subchunks.emplace_back(*ogDxt);
-								*(uint32_t*)texCopyPal.maindata.data() = destScene.numTextures;
-								*(uint32_t*)texCopyDxt.maindata.data() = destScene.numTextures;
+
+							const TexInfo* ti = (const TexInfo*)ogPal->maindata.data();
+							auto [destPal, destDxt] = FindTextureChunkByName(destScene, ti->getName());
+							if (ogDxt && destPal) {
+								uint32_t texId = *(uint32_t*)destPal->maindata.data();
+								textureMap[ogTexId] = texId;
+								face[index] = (uint16_t)texId;
 							}
 							else {
-								auto& texCopyLgt = destScene.lgtPack.subchunks.emplace_back(*ogPal);
-								*(uint32_t*)texCopyLgt.maindata.data() = destScene.numTextures;
+								if (ogDxt) {
+									auto& texCopyPal = destScene.palPack.subchunks.emplace_back(*ogPal);
+									auto& texCopyDxt = destScene.dxtPack.subchunks.emplace_back(*ogDxt);
+									*(uint32_t*)texCopyPal.maindata.data() = destScene.numTextures;
+									*(uint32_t*)texCopyDxt.maindata.data() = destScene.numTextures;
+								}
+								else {
+									auto& texCopyLgt = destScene.lgtPack.subchunks.emplace_back(*ogPal);
+									*(uint32_t*)texCopyLgt.maindata.data() = destScene.numTextures;
+								}
+								textureMap[ogTexId] = destScene.numTextures;
+								face[index] = (uint16_t)destScene.numTextures;
 							}
-							textureMap[ogTexId] = destScene.numTextures;
-							face[index] = (uint16_t)destScene.numTextures;
 						}
 					}
 				}
