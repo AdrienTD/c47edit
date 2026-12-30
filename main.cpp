@@ -154,7 +154,7 @@ void AudioRefReflector::member(AudioRef& val, const char* name) {
     cloner(val);
 }
 
-void CopyObjectToAnotherScene(Scene& srcScene, Scene& destScene, GameObject* ogObject)
+void CopyObjectToAnotherScene(Scene& srcScene, Scene& destScene, GameObject* ogObject, GameObject* destParent)
 {
 	auto getMessageId = [](Scene& scene, const std::string& name) -> uint32_t {
 		for (auto& [id, name_desc_pair] : scene.msgDefinitions)
@@ -174,13 +174,13 @@ void CopyObjectToAnotherScene(Scene& srcScene, Scene& destScene, GameObject* ogO
 		GameObject* clone = new GameObject(*obj);
 		clone->subobj.clear();
 		clone->parent = parent;
-		clone->root = destScene.rootobj;
+		clone->root = parent->root;
 		parent->subobj.push_back(clone);
 		cloneMap[obj] = clone;
 		for (GameObject* child : obj->subobj)
 			rec(child, clone, rec);
 		};
-	walkObj(ogObject, destScene.rootobj, walkObj);
+	walkObj(ogObject, destParent, walkObj);
 
 	if (!srcScene.lgtPack.subchunks.empty() && destScene.lgtPack.subchunks.empty()) // TODO: Improve
 		destScene.lgtPack.subchunks.emplace_back(srcScene.lgtPack.subchunks[0]);
@@ -472,7 +472,7 @@ void IGOTNode(GameObject* o)
 				Scene subscene;
 				subscene.LoadSceneSPK(fpath);
 				try {
-					CopyObjectToAnotherScene(subscene, g_scene, subscene.rootobj->subobj.at(0));
+					CopyObjectToAnotherScene(subscene, g_scene, subscene.rootobj->subobj.at(0), o);
 					UncacheAllTextures();
 					GlifyAllTextures();
 				}
@@ -493,7 +493,7 @@ void IGOTNode(GameObject* o)
 				Scene subscene;
 				subscene.LoadEmpty();
 				try {
-					CopyObjectToAnotherScene(g_scene, subscene, o);
+					CopyObjectToAnotherScene(g_scene, subscene, o, subscene.rootobj);
 					subscene.SaveSceneSPK(fpath);
 				}
 				catch (const std::exception& exc) {
