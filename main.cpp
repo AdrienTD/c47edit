@@ -1351,7 +1351,7 @@ void RenderObject(GameObject* o, const Matrix& parentTransform, GameObject* repr
 Vector3 finalintersectpnt = Vector3(0, 0, 0);
 
 template <int numverts>
-bool IsRayIntersectingFace(const Vector3& raystart, const Vector3& raydir, float* bver, uint16_t* bfac, const Matrix& worldmtx)
+bool IsRayIntersectingFace(const Vector3& raystart, const Vector3& raydir, const float* bver, const uint16_t* bfac, const Matrix& worldmtx)
 {
 	Vector3 pnts[numverts];
 	for (int i = 0; i < 3; i++)
@@ -1401,38 +1401,50 @@ bool IsRayIntersectingFace(const Vector3& raystart, const Vector3& raydir, float
 	return true;
 }
 
-GameObject* IsRayIntersectingObject(const Vector3& raystart, const Vector3& raydir, GameObject* o, const Matrix& worldmtx, GameObject* represented)
+void CheckRayIntersectingObject(const Vector3& raystart, const Vector3& raydir, GameObject* o, const Matrix& worldmtx, GameObject* represented)
 {
-	float d;
-	Matrix objmtx = o->matrix * worldmtx;
+	const Matrix objmtx = o->matrix * worldmtx;
+
 	if (o->mesh && (represented || IsObjectVisible(o)))
 	{
 		Mesh* m = o->mesh.get();
-		float* vertices = (o->excChunk && o->excChunk->findSubchunk('LCHE')) ? ApplySkinToMesh(m, o->excChunk.get()) : m->vertices.data();
-		for (size_t i = 0; i < m->getNumQuads(); i++)
-			if (IsRayIntersectingFace<4>(raystart, raydir, vertices, m->quadindices.data() + i * 4, objmtx))
-				if ((d = (finalintersectpnt - campos).sqlen2xz()) < bestpickdist)
-				{
+		const float* vertices = (o->excChunk && o->excChunk->findSubchunk('LCHE')) ? ApplySkinToMesh(m, o->excChunk.get()) : m->vertices.data();
+		const auto* face = m->ftxFaces.data();
+
+		const auto facePickable = [](const Mesh::FTXFace& face) {
+			return renderUntexturedFaces || (face[0] & FTXFlag::textureMask);
+			};
+
+		const auto pick =
+			[&]()
+			{
+				if (float d = (finalintersectpnt - campos).sqlen2xz(); d < bestpickdist) {
 					bestpickdist = d;
 					bestpickobj = represented ? represented : o;
 					bestpickintersectionpnt = finalintersectpnt;
 				}
-		for (size_t i = 0; i < m->getNumTris(); i++)
-			if (IsRayIntersectingFace<3>(raystart, raydir, vertices, m->triindices.data() + i * 3, objmtx))
-				if ((d = (finalintersectpnt - campos).sqlen2xz()) < bestpickdist)
-				{
-					bestpickdist = d;
-					bestpickobj = represented ? represented : o;
-					bestpickintersectionpnt = finalintersectpnt;
-				}
+			};
+
+		for (size_t i = 0; i < m->getNumTris(); i++) {
+			if (facePickable(*face) && IsRayIntersectingFace<3>(raystart, raydir, vertices, m->triindices.data() + i * 3, objmtx)) {
+				pick();
+			}
+			++face;
+		}
+		for (size_t i = 0; i < m->getNumQuads(); i++) {
+			if (facePickable(*face) && IsRayIntersectingFace<4>(raystart, raydir, vertices, m->quadindices.data() + i * 4, objmtx)) {
+				pick();
+			}
+			++face;
+		}
 	}
+
 	if (GameObject* itemGroup = GetObjectItemGroup(o); itemGroup && (represented || IsObjectVisible(o))) {
-		IsRayIntersectingObject(raystart, raydir, itemGroup, objmtx, o);
+		CheckRayIntersectingObject(raystart, raydir, itemGroup, objmtx, o);
 	}
 	for (auto c = o->subobj.begin(); c != o->subobj.end(); c++) {
-		IsRayIntersectingObject(raystart, raydir, *c, objmtx, represented);
+		CheckRayIntersectingObject(raystart, raydir, *c, objmtx, represented);
 	}
-	return 0;
 }
 
 void UIClean()
@@ -1563,7 +1575,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char* args, int winmode
 
 					bestpickobj = 0;
 					bestpickdist = std::numeric_limits<float>::infinity();
-					IsRayIntersectingObject(raystart, raydir, g_scene.superroot, Matrix::getIdentity(), nullptr);
+					CheckRayIntersectingObject(raystart, raydir, g_scene.superroot, Matrix::getIdentity(), nullptr);
 					if (io.KeyAlt) {
 						if (bestpickobj && g_editorState.selobj)
 							g_editorState.selobj->matrix.setTranslationVector(bestpickintersectionpnt);
