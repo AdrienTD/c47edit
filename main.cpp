@@ -1348,10 +1348,8 @@ void RenderObject(GameObject* o, const Matrix& parentTransform, GameObject* repr
 	}
 }
 
-Vector3 finalintersectpnt = Vector3(0, 0, 0);
-
 template <int numverts>
-bool IsRayIntersectingFace(const Vector3& raystart, const Vector3& raydir, const float* bver, const uint16_t* bfac, const Matrix& worldmtx)
+std::optional<Vector3> RayFaceIntersection(const Vector3& raystart, const Vector3& raydir, const float* bver, const uint16_t* bfac, const Matrix& worldmtx)
 {
 	Vector3 pnts[numverts];
 	for (int i = 0; i < 3; i++)
@@ -1368,10 +1366,10 @@ bool IsRayIntersectingFace(const Vector3& raystart, const Vector3& raydir, const
 	float planeord = -planenorm.dot(pnts[0]);
 
 	float planenorm_dot_raydir = planenorm.dot(raydir);
-	if (planenorm_dot_raydir >= 0) return false;
+	if (planenorm_dot_raydir >= 0) return std::nullopt;
 
 	float param = -(planenorm.dot(raystart) + planeord) / planenorm_dot_raydir;
-	if (param < 0) return false;
+	if (param < 0) return std::nullopt;
 
 	Vector3 interpnt = raystart + raydir * param;
 
@@ -1394,11 +1392,10 @@ bool IsRayIntersectingFace(const Vector3& raystart, const Vector3& raydir, const
 		Vector3 edgenorm = -planenorm.cross(edges[i]);
 		Vector3 ptoi = interpnt - pnts[i];
 		if (edgenorm.dot(ptoi) < 0)
-			return false;
+			return std::nullopt;
 	}
 
-	finalintersectpnt = interpnt;
-	return true;
+	return interpnt;
 }
 
 void CheckRayIntersectingObject(const Vector3& raystart, const Vector3& raydir, GameObject* o, const Matrix& worldmtx, GameObject* represented)
@@ -1416,24 +1413,26 @@ void CheckRayIntersectingObject(const Vector3& raystart, const Vector3& raydir, 
 			};
 
 		const auto pick =
-			[&]()
+			[&](const std::optional<Vector3>& intersectionPoint)
 			{
-				if (float d = (finalintersectpnt - campos).sqlen2xz(); d < bestpickdist) {
+				if (!intersectionPoint)
+					return;
+				if (float d = (*intersectionPoint - campos).sqlen2xz(); d < bestpickdist) {
 					bestpickdist = d;
 					bestpickobj = represented ? represented : o;
-					bestpickintersectionpnt = finalintersectpnt;
+					bestpickintersectionpnt = *intersectionPoint;
 				}
 			};
 
 		for (size_t i = 0; i < m->getNumTris(); i++) {
-			if (facePickable(*face) && IsRayIntersectingFace<3>(raystart, raydir, vertices, m->triindices.data() + i * 3, objmtx)) {
-				pick();
+			if (facePickable(*face)) {
+				pick(RayFaceIntersection<3>(raystart, raydir, vertices, m->triindices.data() + i * 3, objmtx));
 			}
 			++face;
 		}
 		for (size_t i = 0; i < m->getNumQuads(); i++) {
-			if (facePickable(*face) && IsRayIntersectingFace<4>(raystart, raydir, vertices, m->quadindices.data() + i * 4, objmtx)) {
-				pick();
+			if (facePickable(*face)) {
+				pick(RayFaceIntersection<4>(raystart, raydir, vertices, m->quadindices.data() + i * 4, objmtx));
 			}
 			++face;
 		}
