@@ -68,15 +68,23 @@ std::unordered_map<GameObject*, ObjVisibility> objVisibilityMap;
 bool showZGates = false, showZBounds = false;
 bool showInvisibleObjects = false;
 
+bool IsObjectZItem(const GameObject* obj) {
+	return obj->type == 101 || obj->type == 108 || obj->type == 109;
+}
+
 bool IsObjectVisible(GameObject* obj) {
-	if (!(obj->flags & 0x20))
+	if (obj->flags & 0x20) {
+		if (!showInvisibleObjects && std::get<uint32_t>(obj->dbl.entries.at(9).value) != 0)
+			return false;
+		if (!showZGates && obj->type == 21)
+			return false;
+		if (!showZBounds && obj->type == 28)
+			return false;
+	}
+	else if (!IsObjectZItem(obj)) {
 		return false;
-	if (!showInvisibleObjects && std::get<uint32_t>(obj->dbl.entries.at(9).value) != 0)
-		return false;
-	if (!showZGates && obj->type == 21)
-		return false;
-	if (!showZBounds && obj->type == 28)
-		return false;
+	}
+
 	for (GameObject* par = obj; par != nullptr; par = par->parent) {
 		auto it = objVisibilityMap.find(par);
 		if (it != objVisibilityMap.end()) {
@@ -1314,18 +1322,30 @@ GameObject* FindObjectNamed(const char* name, GameObject* sup = g_scene.rootobj)
 	return 0;
 }
 
-void RenderObject(GameObject* o, const Matrix& parentTransform)
+GameObject* GetObjectItemGroup(const GameObject* obj)
+{
+	if (!IsObjectZItem(obj))
+		return nullptr;
+	const auto& itemGroupRef = std::get<GORef>(obj->dbl.entries.at(7).value);
+	return itemGroupRef.get();
+}
+
+void RenderObject(GameObject* o, const Matrix& parentTransform, GameObject* represented)
 {
 	Matrix transform = o->matrix * parentTransform;
-	if (o->mesh && (o->flags & 0x20) && IsObjectVisible(o)) {
+	if (o->mesh && (o->flags & 0x20) && (represented || IsObjectVisible(o))) {
 		if (!rendertextures) {
 			uint32_t clr = swap_rb(o->color);
 			glColor4ubv((uint8_t*)&clr);
 		}
 		DrawMesh(o->mesh.get(), transform, o->excChunk.get());
 	}
-	for (auto e = o->subobj.begin(); e != o->subobj.end(); e++)
-		RenderObject(*e, transform);
+	if (GameObject* itemGroup = GetObjectItemGroup(o); itemGroup && (represented || IsObjectVisible(o))) {
+		RenderObject(itemGroup, transform, o);
+	}
+	for (auto e = o->subobj.begin(); e != o->subobj.end(); e++) {
+		RenderObject(*e, transform, represented);
+	}
 }
 
 Vector3 finalintersectpnt = Vector3(0, 0, 0);
@@ -1381,11 +1401,11 @@ bool IsRayIntersectingFace(const Vector3& raystart, const Vector3& raydir, float
 	return true;
 }
 
-GameObject* IsRayIntersectingObject(const Vector3& raystart, const Vector3& raydir, GameObject* o, const Matrix& worldmtx)
+GameObject* IsRayIntersectingObject(const Vector3& raystart, const Vector3& raydir, GameObject* o, const Matrix& worldmtx, GameObject* represented)
 {
 	float d;
 	Matrix objmtx = o->matrix * worldmtx;
-	if (o->mesh && IsObjectVisible(o))
+	if (o->mesh && (represented || IsObjectVisible(o)))
 	{
 		Mesh* m = o->mesh.get();
 		float* vertices = (o->excChunk && o->excChunk->findSubchunk('LCHE')) ? ApplySkinToMesh(m, o->excChunk.get()) : m->vertices.data();
@@ -1394,7 +1414,7 @@ GameObject* IsRayIntersectingObject(const Vector3& raystart, const Vector3& rayd
 				if ((d = (finalintersectpnt - campos).sqlen2xz()) < bestpickdist)
 				{
 					bestpickdist = d;
-					bestpickobj = o;
+					bestpickobj = represented ? represented : o;
 					bestpickintersectionpnt = finalintersectpnt;
 				}
 		for (size_t i = 0; i < m->getNumTris(); i++)
@@ -1402,12 +1422,16 @@ GameObject* IsRayIntersectingObject(const Vector3& raystart, const Vector3& rayd
 				if ((d = (finalintersectpnt - campos).sqlen2xz()) < bestpickdist)
 				{
 					bestpickdist = d;
-					bestpickobj = o;
+					bestpickobj = represented ? represented : o;
 					bestpickintersectionpnt = finalintersectpnt;
 				}
 	}
-	for (auto c = o->subobj.begin(); c != o->subobj.end(); c++)
-		IsRayIntersectingObject(raystart, raydir, *c, objmtx);
+	if (GameObject* itemGroup = GetObjectItemGroup(o); itemGroup && (represented || IsObjectVisible(o))) {
+		IsRayIntersectingObject(raystart, raydir, itemGroup, objmtx, o);
+	}
+	for (auto c = o->subobj.begin(); c != o->subobj.end(); c++) {
+		IsRayIntersectingObject(raystart, raydir, *c, objmtx, represented);
+	}
 	return 0;
 }
 
@@ -1539,7 +1563,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char* args, int winmode
 
 					bestpickobj = 0;
 					bestpickdist = std::numeric_limits<float>::infinity();
-					IsRayIntersectingObject(raystart, raydir, g_scene.superroot, Matrix::getIdentity());
+					IsRayIntersectingObject(raystart, raydir, g_scene.superroot, Matrix::getIdentity(), nullptr);
 					if (io.KeyAlt) {
 						if (bestpickobj && g_editorState.selobj)
 							g_editorState.selobj->matrix.setTranslationVector(bestpickintersectionpnt);
@@ -1697,7 +1721,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, char* args, int winmode
 			glCullFace(GL_BACK);
 			glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
 			BeginMeshDraw();
-			RenderObject(g_scene.superroot, Matrix::getIdentity());
+			RenderObject(g_scene.superroot, Matrix::getIdentity(), nullptr);
 			RenderMeshLists();
 			EndMeshDraw();
 
